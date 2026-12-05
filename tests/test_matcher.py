@@ -5,7 +5,7 @@ from pathlib import Path
 
 from product_sync.attributes import add_attributes
 from product_sync.config import load_config
-from product_sync.matcher import gate, match_tier1_fingerprint
+from product_sync.matcher import build_candidates, category_flag, gate, match_tier1_fingerprint
 from product_sync.models import Size
 import pandas as pd
 
@@ -154,3 +154,106 @@ def test_match_tier1_fingerprint_returns_both_duplicate_skus():
     cands = match_tier1_fingerprint(products, farmer, cfg)
     assert len(cands) == 2
     assert set(cands["product_row_id"].tolist()) == {2, 3}
+
+
+def test_category_flag_mismatch_and_review_only():
+    cfg = _cfg()
+    assert category_flag("Vegetables", "Not Used", cfg) == "CATEGORY_REVIEW_ONLY"
+    assert category_flag("Vegetables", "  Not Used  ", cfg) == "CATEGORY_REVIEW_ONLY"
+    assert category_flag("Vegetables", "Veggies", cfg) is None
+
+    cfg_map = replace(
+        cfg,
+        category=replace(
+            cfg.category,
+            category_map={"Vegetables": ("Veggies & Fruits",), "Fruits": ("Veggies & Fruits",)},
+        ),
+    )
+    assert category_flag("Vegetables", "Dairy", cfg_map) == "CATEGORY_MISMATCH"
+    assert category_flag("Vegetables", "Veggies & Fruits", cfg_map) is None
+    assert category_flag("UnknownCat", "Dairy", cfg_map) is None
+
+
+def test_build_candidates_tier3_fuzzy_potatoe_vs_potato():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Potato", "variant": "1 kg", "size_qty": 1, "size_unit": "kg", "category": "Veg"},
+            {"row_id": 3, "name": "Tomato", "variant": "1 kg", "size_qty": 1, "size_unit": "kg", "category": "Veg"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Potatoe", "category": "Veg", "delivered": 5, "unit": "kg", "pack_size": 1},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    cands = build_candidates(products, farmer, Path("aliases.csv"), cfg)
+    assert not cands.empty
+    f2 = cands[cands["farmer_row_id"] == 2].sort_values("rank")
+    top = f2.iloc[0]
+    assert int(top["product_row_id"]) == 2
+    assert top["tier"] == "FUZZY"
+    assert int(top["rank"]) == 1
+    assert float(top["score"]) >= cfg.matching.review_threshold
+    assert top["gate"] == "OK"
+
+
+def test_build_candidates_records_best_rejected_for_rose_apple_size_mismatch():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Rose Apple", "variant": "500 g", "size_qty": 500, "size_unit": "gm", "category": "Fruit"},
+            {"row_id": 3, "name": "Rose Apple", "variant": "1 kg", "size_qty": 1, "size_unit": "kg", "category": "Fruit"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Rose Apple", "category": "Fruit", "delivered": 1, "unit": "kg", "pack_size": 0.25},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    cands = build_candidates(products, farmer, Path("aliases.csv"), cfg)
+    assert cands.empty
+    best_rej = cands.attrs.get("best_rejected", {})
+    assert 2 in best_rej
+    rej_pid, rej_score, rej_reason = best_rej[2]
+    assert rej_pid in {2, 3}
+    assert rej_score > 0
+    assert rej_reason == "SIZE_MISMATCH"
+
+
+def test_build_candidates_empty_farmer_returns_empty_dataframe():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Potato", "variant": "1 kg", "size_qty": 1, "size_unit": "kg"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(pd.DataFrame(columns=["row_id", "name", "delivered", "unit", "pack_size"]), "farmer", cfg)
+
+    cands = build_candidates(products, farmer, Path("aliases.csv"), cfg)
+    assert cands.empty
+    assert list(cands.columns) == [
+        "farmer_row_id",
+        "product_row_id",
+        "tier",
+        "tfidf",
+        "fuzz",
+        "score",
+        "gate",
+        "gate_reason",
+        "cat_flag",
+        "rank",
+        "rejected_reason",
+    ]

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
+from rapidfuzz import fuzz as rf_fuzz
+from sklearn.feature_extraction.text import TfidfVectorizer
 
 from product_sync.config import Config
 from product_sync.models import Size
@@ -145,3 +149,235 @@ def match_tier1_fingerprint(
     if not rows:
         return pd.DataFrame(columns=_TIER1_COLUMNS)
     return pd.DataFrame(rows, columns=_TIER1_COLUMNS)
+
+
+_CANDIDATE_COLUMNS = [
+    "farmer_row_id",
+    "product_row_id",
+    "tier",
+    "tfidf",
+    "fuzz",
+    "score",
+    "gate",
+    "gate_reason",
+    "cat_flag",
+    "rank",
+    "rejected_reason",
+]
+
+
+def _clean_cat(val: Any) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    return str(val).strip()
+
+
+def category_flag(farmer_cat: Any, product_cat: Any, cfg: Config) -> str | None:
+    """Return CATEGORY_REVIEW_ONLY, CATEGORY_MISMATCH, or None for a category pair."""
+    p_cat = _clean_cat(product_cat)
+    f_cat = _clean_cat(farmer_cat)
+    review_only = {c.strip() for c in cfg.category.review_only_categories}
+    if p_cat and p_cat in review_only:
+        return "CATEGORY_REVIEW_ONLY"
+    if cfg.category.category_map and f_cat in cfg.category.category_map:
+        if p_cat not in cfg.category.category_map[f_cat]:
+            return "CATEGORY_MISMATCH"
+    return None
+
+
+def _is_blank_name_row(row: pd.Series) -> bool:
+    flags = row.get("name_flags") or []
+    if "NAME_EMPTY" in flags:
+        return True
+    core = str(row.get("core") or "").strip()
+    variants = [v for v in (row.get("variants") or []) if str(v).strip()]
+    return not core or not variants
+
+
+def _fuzzy_score(fuzz_val: float, tfidf_val: float, cfg: Config) -> float:
+    return 100.0 * (cfg.matching.blend_fuzz * (fuzz_val / 100.0) + cfg.matching.blend_tfidf * tfidf_val)
+
+
+def _iter_farmer_term_chunks(
+    f_terms: list[tuple[int, str]],
+    chunk_size: int = 1000,
+) -> list[list[tuple[int, str]]]:
+    """Group (farmer_row_id, term) pairs into chunks without splitting a farmer_row_id."""
+    chunks: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+    last_fid: int | None = None
+    for fid, term in f_terms:
+        if len(current) >= chunk_size and fid != last_fid:
+            chunks.append(current)
+            current = []
+        current.append((fid, term))
+        last_fid = fid
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def build_candidates(
+    products: pd.DataFrame,
+    farmer: pd.DataFrame,
+    aliases_path: Path | None,
+    cfg: Config,
+) -> pd.DataFrame:
+    """Build Tier 1 (FINGERPRINT) and Tier 3 (FUZZY) candidate pairs with gate and category flags."""
+    del aliases_path  # Tier 2 ALIAS not part of Slice 04
+    if farmer.empty or products.empty:
+        empty = pd.DataFrame(columns=_CANDIDATE_COLUMNS)
+        empty.attrs["best_rejected"] = {}
+        return empty
+
+    prod_cat_by_id = {int(r["row_id"]): r.get("category") for _, r in products.iterrows()}
+    farm_cat_by_id = {int(r["row_id"]): r.get("category") for _, r in farmer.iterrows()}
+    prod_size_by_id = {int(r["row_id"]): row_to_size(r) for _, r in products.iterrows()}
+    farm_size_by_id = {int(r["row_id"]): row_to_size(r) for _, r in farmer.iterrows()}
+
+    all_rows: list[dict[str, Any]] = []
+    tier1_df = match_tier1_fingerprint(products, farmer, cfg)
+    matched_farmer_ids: set[int] = set()
+    for _, trow in tier1_df.iterrows():
+        fid = int(trow["farmer_row_id"])
+        pid = int(trow["product_row_id"])
+        matched_farmer_ids.add(fid)
+        row_dict = trow.to_dict()
+        row_dict["cat_flag"] = category_flag(farm_cat_by_id.get(fid), prod_cat_by_id.get(pid), cfg)
+        all_rows.append(row_dict)
+
+    # Tier 3 FUZZY for remaining non-blank farmer rows
+    p_terms: list[tuple[int, str]] = []
+    for _, prow in products.iterrows():
+        pid = int(prow["row_id"])
+        for v in prow.get("variants") or []:
+            vs = str(v).strip()
+            if vs:
+                p_terms.append((pid, vs))
+
+    f_terms: list[tuple[int, str]] = []
+    for _, frow in farmer.iterrows():
+        fid = int(frow["row_id"])
+        if fid in matched_farmer_ids or _is_blank_name_row(frow):
+            continue
+        for v in frow.get("variants") or []:
+            vs = str(v).strip()
+            if vs:
+                f_terms.append((fid, vs))
+
+    best_rejected: dict[int, tuple[int, float, str]] = {}
+
+    if p_terms and f_terms:
+        vectorizer = TfidfVectorizer(
+            analyzer=cfg.matching.tfidf.analyzer,
+            ngram_range=tuple(cfg.matching.tfidf.ngram),
+            sublinear_tf=True,
+        )
+        try:
+            vectorizer.fit([t for _, t in f_terms] + [t for _, t in p_terms])
+            has_vocab = True
+        except ValueError:
+            has_vocab = False
+
+        if has_vocab:
+            Xp = vectorizer.transform([t for _, t in p_terms])
+            p_term_pids = [pid for pid, _ in p_terms]
+            p_term_strs = [t for _, t in p_terms]
+
+            p_cols_by_pid: dict[int, list[int]] = {}
+            for col_idx, pid in enumerate(p_term_pids):
+                p_cols_by_pid.setdefault(pid, []).append(col_idx)
+            distinct_pids = list(p_cols_by_pid.keys())
+
+            for chunk in _iter_farmer_term_chunks(f_terms, chunk_size=1000):
+                Xf_chunk = vectorizer.transform([t for _, t in chunk])
+                S = (Xf_chunk @ Xp.T).toarray().astype(np.float32)
+
+                # Group row indices in this chunk by farmer_row_id
+                f_rows_by_fid: dict[int, list[tuple[int, str]]] = {}
+                for local_idx, (fid, f_term) in enumerate(chunk):
+                    f_rows_by_fid.setdefault(fid, []).append((local_idx, f_term))
+
+                for fid, f_entries in f_rows_by_fid.items():
+                    f_size = farm_size_by_id[fid]
+                    f_local_indices = [idx for idx, _ in f_entries]
+                    sub_S = S[f_local_indices, :]
+
+                    gate_by_pid: dict[int, tuple[str, str | None]] = {}
+                    rej_cols: list[int] = []
+                    best_rej_raw: tuple[float, int, str, str, str] | None = None
+
+                    for pid in distinct_pids:
+                        g_res, g_reason = gate(f_size, prod_size_by_id[pid], cfg)
+                        gate_by_pid[pid] = (g_res, g_reason)
+                        if g_res == "REJECTED":
+                            cols = p_cols_by_pid[pid]
+                            rej_cols.extend(cols)
+                            block = sub_S[:, cols]
+                            max_val = float(block.max())
+                            if max_val > 0 and (best_rej_raw is None or max_val > best_rej_raw[0]):
+                                r_i, c_j = np.unravel_index(int(np.argmax(block)), block.shape)
+                                best_rej_raw = (
+                                    max_val,
+                                    pid,
+                                    f_entries[r_i][1],
+                                    p_term_strs[cols[c_j]],
+                                    g_reason or "SIZE_MISMATCH",
+                                )
+
+                    if best_rej_raw is not None:
+                        raw_s, rej_pid, rej_ft, rej_pt, rej_reason = best_rej_raw
+                        rej_fuzz = float(rf_fuzz.token_sort_ratio(rej_ft, rej_pt))
+                        rej_score = _fuzzy_score(rej_fuzz, raw_s, cfg)
+                        prev = best_rejected.get(fid)
+                        if prev is None or rej_score > prev[1]:
+                            best_rejected[fid] = (rej_pid, rej_score, rej_reason)
+
+                    if rej_cols:
+                        sub_S[:, rej_cols] = -1.0
+
+                    # Reduce to product level: max cosine > 0 per product_row_id
+                    prod_best: list[tuple[float, int, str, str]] = []
+                    for pid in distinct_pids:
+                        if gate_by_pid[pid][0] == "REJECTED":
+                            continue
+                        cols = p_cols_by_pid[pid]
+                        block = sub_S[:, cols]
+                        max_val = float(block.max())
+                        if max_val > 0:
+                            r_i, c_j = np.unravel_index(int(np.argmax(block)), block.shape)
+                            prod_best.append((max_val, pid, f_entries[r_i][1], p_term_strs[cols[c_j]]))
+
+                    prod_best.sort(key=lambda x: x[0], reverse=True)
+                    top_cands = prod_best[: cfg.matching.top_k]
+
+                    scored: list[dict[str, Any]] = []
+                    for tfidf_val, pid, best_ft, best_pt in top_cands:
+                        fuzz_val = float(rf_fuzz.token_sort_ratio(best_ft, best_pt))
+                        score_val = _fuzzy_score(fuzz_val, tfidf_val, cfg)
+                        g_res, g_reason = gate_by_pid[pid]
+                        scored.append({
+                            "farmer_row_id": fid,
+                            "product_row_id": pid,
+                            "tier": "FUZZY",
+                            "tfidf": float(tfidf_val),
+                            "fuzz": fuzz_val,
+                            "score": score_val,
+                            "gate": g_res,
+                            "gate_reason": g_reason,
+                            "cat_flag": category_flag(farm_cat_by_id.get(fid), prod_cat_by_id.get(pid), cfg),
+                            "rank": 0,
+                            "rejected_reason": None,
+                        })
+
+                    scored.sort(key=lambda d: d["score"], reverse=True)
+                    for rank_idx, item in enumerate(scored, start=1):
+                        item["rank"] = rank_idx
+                        all_rows.append(item)
+
+    if not all_rows:
+        out = pd.DataFrame(columns=_CANDIDATE_COLUMNS)
+    else:
+        out = pd.DataFrame(all_rows, columns=_CANDIDATE_COLUMNS)
+    out.attrs["best_rejected"] = best_rejected
+    return out
