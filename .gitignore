@@ -1,6 +1,7 @@
-# Ignore all documentation except README.md
+# Ignore all documentation except README.md and SUBMISSION_REPORT.md
 *.md
 !README.md
+!SUBMISSION_REPORT.md
 docs/
 .scratch/
 .superpowers/
