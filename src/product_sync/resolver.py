@@ -106,7 +106,7 @@ def resolve(
             if len(fids) > 1:
                 dup_farmer_ids.update(fids)
 
-    # Group candidates by farmer_row_id, deduplicating by product_row_id (max score)
+    # Group by farmer_row_id, deduplicating product_row_id (max score)
     cands_by_farmer: dict[int, list[dict[str, Any]]] = {}
     if not candidates.empty:
         for _, crow in candidates.iterrows():
@@ -259,7 +259,7 @@ def resolve(
     ]
 
     if active_indices:
-        # Check if >= 2 certain-tier MATCHED rows collide on the same best product_row_id
+        # Check collisions among certain-tier MATCHED rows
         certain_by_pid: dict[int, list[int]] = {}
         matched_by_pid: dict[int, list[int]] = {}
         for idx in active_indices:

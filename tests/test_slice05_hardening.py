@@ -104,8 +104,7 @@ def test_resolver_matched_has_priority_over_ambiguous_in_conflict_pass():
             "size_base_unit": "g",
         }
     ])
-    # Farmer row 2 is AMBIGUOUS (score 95.0, higher than row 3, but cat_flag); Farmer row 3 is MATCHED (score 88.0, FUZZY)
-    # Both compete for product_row_id=10. MATCHED row 3 must win even against a higher-scoring AMBIGUOUS row!
+    # Row 2 (AMBIGUOUS, 95) vs Row 3 (MATCHED, 88) on product 10: MATCHED must win
     candidates = pd.DataFrame([
         {"farmer_row_id": 2, "product_row_id": 10, "score": 95.0, "tier": "FUZZY", "gate": "OK", "gate_reason": "", "cat_flag": "CATEGORY_REVIEW_ONLY"},
         {"farmer_row_id": 3, "product_row_id": 10, "score": 88.0, "tier": "FUZZY", "gate": "OK", "gate_reason": "", "cat_flag": None},
@@ -221,7 +220,7 @@ def test_cli_stage_resolve_consumes_match_pkl_and_invalidates_downstream(tmp_pat
     assert rc == 0
     assert (work_dir / "match.pkl").is_file()
 
-    # Running resolve stage must consume match.pkl and NOT call build_candidates
+    # resolve stage must consume match.pkl without calling build_candidates
     def _boom(*args, **kwargs):
         raise AssertionError("build_candidates should not be called when match.pkl exists")
 
@@ -233,7 +232,7 @@ def test_cli_stage_resolve_consumes_match_pkl_and_invalidates_downstream(tmp_pat
     assert rc2 == 0
     assert (work_dir / "resolve.pkl").is_file()
 
-    # Re-running attributes stage must invalidate downstream match.pkl and resolve.pkl
+    # attributes stage must invalidate downstream match.pkl and resolve.pkl
     rc3 = cli.main([
         "run", "--products", str(products), "--farmer", str(farmer),
         "--config", str(cfg_path), "--out", str(out_dir), "--stage", "attributes",

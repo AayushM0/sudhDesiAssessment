@@ -111,13 +111,13 @@ def test_golden_9_rows_packs_and_delivered_modes(tmp_path: Path):
             assert f_row in unm_rows
             assert exp["expected_reason"] in str(unm_rows[f_row][3])
 
-    # Verify Data Issues: rows 520 & 776 CATALOGUE_SALE_GT_MRP, 3 trailing blank rows
+    # Verify Data Issues: rows 520 & 776, 3 trailing blank rows
     issues = [
         (r[1], r[2], r[5])
         for r in rep_wb["Data Issues"].iter_rows(min_row=2, values_only=True)
         if r[0] is not None
     ]
-    # Note: row 795 is flagged in attributes; rows 520 & 776 in cleaner; trailing blank rows in cleaner
+    # Row 795 is flagged in attributes; rows 520/776 and trailing blanks in cleaner
     assert any(file == "products" and row_id == 520 and "CATALOGUE_SALE_GT_MRP" in str(msg) for file, row_id, msg in issues)
     assert any(file == "products" and row_id == 776 and "CATALOGUE_SALE_GT_MRP" in str(msg) for file, row_id, msg in issues)
     assert any("TRAILING_BLANK_ROWS" in str(msg) and "3" in str(msg) for _, _, msg in issues)

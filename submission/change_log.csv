@@ -1,0 +1,4 @@
+farmer_row,product_row,farmer_name,product_name,old_sale_price,new_sale_price,old_mrp,new_mrp,stock_before,delivered_raw,packs,stock_mode,stock_increment,stock_after,warnings
+3,89,Palak,Palak / Spinach - Natural,29,29.0,30,30.0,990,45.0,45.0,packs,45.0,1035,
+4,517,Yellow Capsicum,Yellow Capsicum - Natural ,69,55.0,70,55.0,0,2.0,8.0,packs,8.0,8,
+7,527,Raw Banana,Raw Banana (For Curry) - Natural,25,21.0,25,25.0,1,4.0,4.0,packs,4.0,5,

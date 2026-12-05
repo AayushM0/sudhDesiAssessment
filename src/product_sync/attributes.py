@@ -13,7 +13,7 @@ from product_sync.models import NameParts, Size
 _BRACKET_RE = re.compile(r"\([^)]*\)|\[[^\]]*\]")
 _PACK_OF_RE = re.compile(r"\b(?:pack|pkt|set|box)\s+of\s+(\d+)\b", re.IGNORECASE)
 _ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
-_SPACED_DASH_RE = re.compile(r"\s+[-–—]\s*|\s*[-–—]\s+")
+_SPACED_DASH_RE = re.compile(r"\s+[-\u2013\u2014]\s*|\s*[-\u2013\u2014]\s+")
 
 
 def _is_blank(val: Any, null_tokens: tuple[str, ...]) -> bool:

@@ -1,6 +1,6 @@
 # Product Catalogue Sync (`product-sync`)
 
-An offline, deterministic Python CLI that updates **Sale Price**, **MRP**, and additive **Stock** in an e-commerce Product Catalogue Excel from a Farmer Delivery Extract Excel—with zero false auto-matches and full cell-by-cell preservation verification.
+An offline, deterministic Python CLI that updates **Sale Price**, **MRP**, and additive **Stock** in an e-commerce Product Catalogue Excel from a Farmer Delivery Extract Excel, with zero false auto-matches and full cell-by-cell preservation verification.
 
 ---
 
@@ -13,7 +13,7 @@ Each delivery cycle, a **Farmer Extract Excel** arrives with updated prices and 
 
 A plain Excel lookup (`VLOOKUP` / exact join) fails because:
 1. **Product names do not match literally:** The catalogue uses formats like `Palak / Spinach - Natural`, `Raw Banana (For Curry) - Natural`, and bilingual Hindi/English labels (`Desi Cow Fresh A2 Milk (देसी गाय दूध)`), while the farmer sheet uses short names (`Palak`, `Raw Banana`, `Cauliflower, 1 pc`).
-2. **Wrong matches corrupt inventory:** Because stock is additive and irreversible, matching `Yellow Capsicum` (`250 gm`) to the `500 gm` SKU—or matching `Rose Apple` (`250 gm`) to `500 gm`—silently corrupts stock and pricing.
+2. **Wrong matches corrupt inventory:** Because stock is additive and irreversible, matching `Yellow Capsicum` (`250 gm`) to the `500 gm` SKU (or matching `Rose Apple` `250 gm` to `500 gm`) silently corrupts stock and pricing.
 3. **Hidden file & data traps:** Both supplied `.xls` files are actually OOXML (`.xlsx` ZIP) files with a `.xls` extension (`openpyxl` rejects `.xls` by filename), size lives in separate `quantity`/`unit` and `Pack Size`/`Unit` columns (plus dirty cells like `unit="250gm"`), and the farmer sheet delivers in bulk (`2 kg` at `0.25 kg` pack size = `8` packs).
 
 **Core principle:** *Precision over recall.* Anything doubtful, cross-unit, or contested is held back for human review (`Ambiguous` / `Unmatched`) rather than silently guessed.
@@ -63,29 +63,29 @@ flowchart LR
 - **[Product Details XL.xls](file:///d:/Projects/internass/Product%20Details%20XL.xls):** `Products` sheet, **814** non-empty product rows (+ 3 trailing blank rows), 14 columns (`product_id`, `parent_product_name`, `child_product_name`, `item_code`, `price`, `mrp_price`, `stock`, `quantity`, `unit`, `type`, `Category`, `Sub-category`, `Brand`, `Status`).
 - **[Farmer Extract XL.xls](file:///d:/Projects/internass/Farmer%20Extract%20XL.xls):** `Product Orders` sheet, **9** delivery rows, 10 columns (`Product name`, `Product Category`, `Ordered Quantity`, `Delivered Qnty`, `Unit`, `Cost Price`, `Pack Size`, `Count of Pack`, `Sale Price`, `MRP`).
 
-### Outputs (written to `output/`)
-- `updated_products.xlsx` — Updated catalogue with only the 3 matched SKUs modified (`11,452` cells verified).
-- `report.xlsx` — 5 sheets: `Summary`, `Updated`, `Ambiguous` (with `Reviewer choice (product row)` column for `learn`), `Unmatched` (with best candidate & size-rejected candidate), and `Data Issues`.
+### Outputs (written to `output/`, and committed in `submission/`)
+- `updated_products.xlsx`: Updated catalogue with only the 3 matched SKUs modified (`11,452` cells verified).
+- `report.xlsx`: 5 sheets: `Summary`, `Updated`, `Ambiguous` (with `Reviewer choice (product row)` column for `learn`), `Unmatched` (with best candidate & size-rejected candidate), and `Data Issues`.
 - `change_log.csv`, `run_log.json` (idempotency ledger), and `run.log`.
 
 ### Real-File Results (3 Matched, 1 Ambiguous, 5 Unmatched)
 | Farmer Row | Farmer Item | Status | Catalogue Row | Details |
 |---|---|---|---|---|
-| 2 | `Cauliflower, 1 pc` | `UNMATCHED` | — | Not in catalogue (`BELOW_REVIEW`) |
+| 2 | `Cauliflower, 1 pc` | `UNMATCHED` | - | Not in catalogue (`BELOW_REVIEW`) |
 | 3 | `Palak` (`1 Bundle`, 45) | `MATCHED` | **89** (`Palak / Spinach - Natural`) | Tier 1 `FINGERPRINT`, stock `990 → 1035` |
 | 4 | `Yellow Capsicum` (`0.25 kg`, 2 kg) | `MATCHED` | **517** (`Yellow Capsicum - Natural `, `250 gm`) | Tier 1 `FINGERPRINT`, stock `0 → 8` (`packs`), price `69 → 55`, MRP `70 → 55`; Row 518 (`500 gm`) untouched |
-| 5 | `Lettuce Green` | `UNMATCHED` | — | Not in catalogue (`BELOW_REVIEW`) |
-| 6 | `Mint Leaves` | `UNMATCHED` | — | Not in catalogue (`BELOW_REVIEW`) |
+| 5 | `Lettuce Green` | `UNMATCHED` | - | Not in catalogue (`BELOW_REVIEW`) |
+| 6 | `Mint Leaves` | `UNMATCHED` | - | Not in catalogue (`BELOW_REVIEW`) |
 | 7 | `Raw Banana` (`1 Piece`, 4) | `MATCHED` | **527** (`Raw Banana (For Curry) - Natural`) | Tier 1 `FINGERPRINT`, stock `1 → 5`, price `25 → 21` |
-| 8 | `Papaya` (`1 kg`, 5) | `AMBIGUOUS` | **522** (`Papaya`, `1 Piece`) | `UNIT_KIND_SOFT` (`kg` vs `Piece`) — held for human review |
-| 9 | `Beetroot Ooty` (`0.5 kg`) | `UNMATCHED` | — | Not in catalogue; safely avoided `Kanji Traditional Drink (Beetroot)` |
-| 10 | `Rose Apple` (`0.25 kg`) | `UNMATCHED` | — | `SIZE_MISMATCH` against Rows 68/69 (`500 gm` / `1 kg`) |
+| 8 | `Papaya` (`1 kg`, 5) | `AMBIGUOUS` | **522** (`Papaya`, `1 Piece`) | `UNIT_KIND_SOFT` (`kg` vs `Piece`), held for human review |
+| 9 | `Beetroot Ooty` (`0.5 kg`) | `UNMATCHED` | - | Not in catalogue; safely avoided `Kanji Traditional Drink (Beetroot)` |
+| 10 | `Rose Apple` (`0.25 kg`) | `UNMATCHED` | - | `SIZE_MISMATCH` against Rows 68/69 (`500 gm` / `1 kg`) |
 
 ---
 
 ## 4. Assumptions, Design Decisions & Things Kept in Mind
 
-1. **Stock Basis — `packs` vs `delivered` (Decision D1):** Catalogue `stock` counts sellable SKU packs (`250 gm`, `1 Bundle`, `1 Piece`), and farmer `Sale Price`/`MRP` are per pack. In `stock_mode: packs` (default), `Yellow Capsicum` (`2 kg` delivered in `0.25 kg` packs) adds **`8`** packs. Passing `--stock-mode delivered` (or changing one line in `config.yaml`) switches to literal `Delivered Qnty` (`+2`).
+1. **Stock Basis: `packs` vs `delivered` (Decision D1):** Catalogue `stock` counts sellable SKU packs (`250 gm`, `1 Bundle`, `1 Piece`), and farmer `Sale Price`/`MRP` are per pack. In `stock_mode: packs` (default), `Yellow Capsicum` (`2 kg` delivered in `0.25 kg` packs) adds **`8`** packs. Passing `--stock-mode delivered` (or changing one line in `config.yaml`) switches to literal `Delivered Qnty` (`+2`).
 2. **Variant Labels Stay Display-Only:** `child_product_name` contains Hindi labels (`आधा किलो`, `ढाई सौ ग्राम`) and weight ranges (`450-550 gm`) that would dilute text scores; keeping it display-only and gating on structured `quantity`/`unit` separates SKUs cleanly.
 3. **Inactive Categories Protected:** 374 catalogue rows belong to `Category = "Not Used"`. `review_only_categories: ["Not Used"]` ensures those rows never auto-update.
 4. **No Silent Reruns:** Applying the same farmer file twice exits with code `4` unless `--force` is explicitly passed.
@@ -140,6 +140,7 @@ pytest --cov=product_sync --cov-report=term-missing -v
 |---|---|
 | [src/product_sync/](file:///d:/Projects/internass/src/product_sync) | Core package (`cli`, `config`, `loader`, `cleaner`, `attributes`, `matcher`, `resolver`, `updater`, `reporter`, `models`) |
 | [tests/](file:///d:/Projects/internass/tests) | Unit, E2E, and real-file golden test suites + [tests/golden/expected_9_rows.csv](file:///d:/Projects/internass/tests/golden/expected_9_rows.csv) |
+| [submission/](file:///d:/Projects/internass/submission) | Generated deliverables (`updated_products.xlsx`, `report.xlsx`, `change_log.csv`) |
 | [config.yaml](file:///d:/Projects/internass/config.yaml) | All sheet names, column aliases, thresholds, unit multipliers, noise words, and `stock_mode` |
 | [aliases.csv](file:///d:/Projects/internass/aliases.csv) | Persistent reviewer-approved name mappings |
 | [requirements.txt](file:///d:/Projects/internass/requirements.txt) & [pyproject.toml](file:///d:/Projects/internass/pyproject.toml) | Dependencies and pytest configuration |

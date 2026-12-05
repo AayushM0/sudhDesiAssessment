@@ -292,13 +292,13 @@ def test_resolve_fuzzy_duplicate_top2_and_colliding_certain_and_reassigned():
         {"row_id": 3, "name": "Potato", "delivered": 1, "unit": "kg", "pack_size": 1},
         {"row_id": 4, "name": "Potatoe", "delivered": 1, "unit": "kg", "pack_size": 1},
     ], cfg)
-    # Use require_unique_farmer_rows=False so row 3 & 4 aren't blocked by dup farmer check
+    # Disable duplicate-farmer check so rows 3 & 4 reach conflict pass
     cfg_no_dup = replace(cfg, safety=replace(cfg.safety, require_unique_farmer_rows=False))
     cands = _cand_df([
         # Row 2: fuzzy top-2 share same fingerprint & size -> DUPLICATE_PRODUCT
         {"farmer_row_id": 2, "product_row_id": 10, "tier": "FUZZY", "tfidf": 0.9, "fuzz": 95.0, "score": 96.0, "gate": "OK", "gate_reason": None, "cat_flag": None, "rank": 1, "rejected_reason": None},
         {"farmer_row_id": 2, "product_row_id": 11, "tier": "FUZZY", "tfidf": 0.8, "fuzz": 88.0, "score": 88.0, "gate": "OK", "gate_reason": None, "cat_flag": None, "rank": 2, "rejected_reason": None},
-        # Row 3 (FINGERPRINT -> 12) vs Row 4 (FUZZY -> 12 best, 13 alt) -> Row 4 REASSIGNED to 13
+        # Row 3 (FINGERPRINT -> 12) vs Row 4 (FUZZY -> 12 best, 13 alt)
         {"farmer_row_id": 3, "product_row_id": 12, "tier": "FINGERPRINT", "tfidf": 1.0, "fuzz": 100.0, "score": 100.0, "gate": "OK", "gate_reason": None, "cat_flag": None, "rank": 1, "rejected_reason": None},
         {"farmer_row_id": 4, "product_row_id": 12, "tier": "FUZZY", "tfidf": 0.9, "fuzz": 97.0, "score": 95.0, "gate": "OK", "gate_reason": None, "cat_flag": None, "rank": 1, "rejected_reason": None},
         {"farmer_row_id": 4, "product_row_id": 13, "tier": "FUZZY", "tfidf": 0.7, "fuzz": 75.0, "score": 73.5, "gate": "OK", "gate_reason": None, "cat_flag": None, "rank": 2, "rejected_reason": None},

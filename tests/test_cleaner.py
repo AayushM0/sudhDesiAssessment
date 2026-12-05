@@ -73,19 +73,19 @@ def test_clean_farmer_prices_and_delivered_policies(cfg: Config):
     )
     cleaned, issues = clean(_make_loaded(df), "farmer", cfg)
 
-    # Row 2: negative sale_price -> None + NEGATIVE_PRICE; mrp=0 -> 0.0 + ZERO_PRICE;
+    # Row 2: negative price -> None; mrp=0 -> 0.0
     # blank delivered -> 0.0; blank pack_size -> None + PACK_SIZE_MISSING
     assert cleaned.loc[0, "sale_price"] is None
     assert cleaned.loc[0, "mrp"] == 0.0
     assert cleaned.loc[0, "delivered"] == 0.0
     assert cleaned.loc[0, "pack_size"] is None
 
-    # Row 3: sale_price > mrp -> SALE_GT_MRP; negative delivered -> 0.0 + NEGATIVE_DELIVERED
+    # Row 3: sale_price > mrp; negative delivered -> 0.0
     assert cleaned.loc[1, "sale_price"] == 60.0
     assert cleaned.loc[1, "mrp"] == 50.0
     assert cleaned.loc[1, "delivered"] == 0.0
 
-    # Row 4: blank name -> name_excluded=True + NAME_BLANK; invalid delivered -> 0.0; invalid pack_size -> None
+    # Row 4: blank name -> excluded; invalid delivered -> 0.0; invalid pack_size -> None
     assert bool(cleaned.loc[2, "name_excluded"]) is True
     assert cleaned.loc[2, "delivered"] == 0.0
     assert cleaned.loc[2, "pack_size"] is None
