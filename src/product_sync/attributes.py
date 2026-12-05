@@ -62,6 +62,8 @@ def parse_unit_cell(raw: Any, cfg: Config) -> tuple[str | None, float | None, st
         m = re.match(rf"^(\d+(?:\.\d+)?)\s*({unit_alt})$", norm, flags=re.IGNORECASE)
         if m:
             num = float(m.group(1))
+            if num <= 0:
+                return None, None, "UNKNOWN_UNIT"
             ukey = units_lower[m.group(2).lower()]
             return ukey, num, "UNIT_CELL_HAS_NUMBER"
 

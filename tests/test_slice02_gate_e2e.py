@@ -144,3 +144,129 @@ def test_slice02_delivered_stock_mode_adds_delivered_qty(tmp_path: Path):
     # Yellow Capsicum 250gm (row 2): delivered=2 -> stock 10 + 2 = 12
     assert ws.cell(row=2, column=5).value == 12
     wb.close()
+
+
+def test_slice02_fractional_packs_routed_to_ambiguous(tmp_path: Path):
+    products = make_workbook(
+        tmp_path / "products.xlsx",
+        {
+            "Products": [
+                [
+                    "parent_product_name",
+                    "child_product_name",
+                    "price",
+                    "mrp_price",
+                    "stock",
+                    "quantity",
+                    "unit",
+                    "item_code",
+                    "product_id",
+                    "Category",
+                ],
+                ["Tomato", "Tomato 400g", 30, 35, 10, 400, "gm", "IC1", "P1", "Veg"],
+            ]
+        },
+    )
+    farmer = make_workbook(
+        tmp_path / "farmer.xlsx",
+        {
+            "Product Orders": [
+                [
+                    "Product name",
+                    "Product Category",
+                    "Delivered Qnty",
+                    "Unit",
+                    "Pack Size",
+                    "Sale Price",
+                    "MRP",
+                ],
+                ["Tomato", "Veg", 1, "kg", 0.4, 32, 38],
+            ]
+        },
+    )
+    out_dir = tmp_path / "out_frac"
+    res = _run_cli([
+        "run",
+        "--products", str(products),
+        "--farmer", str(farmer),
+        "--config", str(REPO_CONFIG),
+        "--out", str(out_dir),
+    ])
+    assert res.returncode == 0, res.stderr
+
+    wb = openpyxl.load_workbook(out_dir / "updated_products.xlsx", data_only=False)
+    assert wb["Products"].cell(row=2, column=5).value == 10  # untouched
+    wb.close()
+
+    rwb = openpyxl.load_workbook(out_dir / "report.xlsx")
+    amb = list(rwb["Ambiguous"].iter_rows(min_row=2, values_only=True))
+    assert len(amb) == 1
+    assert amb[0][1] == "Tomato"
+    assert "PACK_COUNT_FRACTIONAL" in str(amb[0][3])
+    rwb.close()
+
+
+def test_format_size_str_preserves_zero_quantity():
+    from product_sync.cli import _format_size_str
+
+    assert _format_size_str(0, "kg") == "0 kg"
+    assert _format_size_str(0.0, "g") == "0 g"
+    assert _format_size_str(None, "kg") == "kg"
+
+
+def test_updater_pack_size_missing_fallback_to_delivered(tmp_path: Path):
+    from product_sync.config import load_config
+    from product_sync.loader import load_sheet, prepare_workbook
+    from product_sync.updater import apply
+
+    cfg = load_config(REPO_CONFIG)
+    products = make_workbook(
+        tmp_path / "products.xlsx",
+        {
+            "Products": [
+                [
+                    "parent_product_name",
+                    "child_product_name",
+                    "price",
+                    "mrp_price",
+                    "stock",
+                    "quantity",
+                    "unit",
+                    "item_code",
+                    "product_id",
+                    "Category",
+                ],
+                ["Spinach", "Spinach", 20, 25, 10, "", "", "IC1", "P1", "Veg"],
+            ]
+        },
+    )
+    prep = prepare_workbook(products, tmp_path / "work")
+    p_loaded = load_sheet(prep, "Products", cfg, "products")
+
+    f_df = pd.DataFrame([
+        {
+            "row_id": 2,
+            "name": "Spinach",
+            "name_raw": "Spinach",
+            "sale_price": 22.0,
+            "mrp": 26.0,
+            "delivered": 4.0,
+            "pack_size": None,
+            "packs": None,
+        }
+    ])
+    decisions = [{
+        "status": "MATCHED",
+        "farmer_row": 2,
+        "product_row": 2,
+        "product_name": "Spinach",
+    }]
+
+    out_path = tmp_path / "updated.xlsx"
+    res = apply(decisions, f_df, p_loaded, out_path, cfg)
+
+    assert res.updated_count == 1
+    assert any(iss.issue == "PACK_SIZE_MISSING" for iss in res.issues)
+    wb = openpyxl.load_workbook(out_path, data_only=False)
+    assert wb["Products"].cell(row=2, column=5).value == 14  # 10 + 4 delivered fallback
+    wb.close()

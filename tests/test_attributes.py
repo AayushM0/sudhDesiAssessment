@@ -129,6 +129,24 @@ def test_unknown_unit_flagged():
     assert s.flag == "UNKNOWN_UNIT"
 
 
+def test_parse_unit_cell_zero_embedded_number_rejected():
+    cfg = _cfg()
+    unit_key, emb, flag = parse_unit_cell("0gm", cfg)
+    assert unit_key is None
+    assert emb is None
+    assert flag == "UNKNOWN_UNIT"
+
+
+def test_resolve_size_name_only_fallback_when_structured_blank():
+    cfg = _cfg()
+    s = resolve_size("Organic Tomato 500g", None, "", cfg)
+    assert s.base_qty == 500.0
+    assert s.base_unit == "g"
+    assert s.kind == "mass"
+    assert s.source == "name"
+    assert s.flag is None
+
+
 def test_add_attributes_farmer_pack_math_integral_and_fractional():
     cfg = _cfg()
     df = pd.DataFrame([
