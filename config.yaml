@@ -36,7 +36,7 @@ stock:
 matching:
   top_k: 5
   auto_threshold: 88               # (calibrate)
-  review_threshold: 70             # (calibrate)
+  review_threshold: 75             # (calibrate)
   margin: 6                        # (calibrate)
   blend: {fuzz: 0.7, tfidf: 0.3}
   size_policy: cap_ambiguous       # cap_ambiguous | allow  (only one side has a size)

@@ -1,0 +1,10 @@
+farmer_row,farmer_name,expected_status,expected_product_row,expected_reason
+2,"Cauliflower, 1 pc",UNMATCHED,,BELOW_REVIEW
+3,Palak,MATCHED,89,
+4,Yellow Capsicum,MATCHED,517,
+5,Lettuce Green,UNMATCHED,,BELOW_REVIEW
+6,Mint Leaves,UNMATCHED,,BELOW_REVIEW
+7,Raw Banana,MATCHED,527,
+8,Papaya,AMBIGUOUS,,UNIT_KIND_SOFT
+9,Beetroot Ooty,UNMATCHED,,BELOW_REVIEW
+10,Rose Apple,UNMATCHED,,SIZE_MISMATCH

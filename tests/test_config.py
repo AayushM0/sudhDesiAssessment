@@ -25,7 +25,7 @@ def test_load_valid_config():
     assert cfg.files.farmer_sheet == "Product Orders"
     assert cfg.stock.stock_mode == "packs"
     assert cfg.matching.auto_threshold == 88
-    assert cfg.matching.review_threshold == 70
+    assert cfg.matching.review_threshold == 75
     assert cfg.units["kg"] == ("g", 1000.0)
     assert cfg.base_kinds["bundle"] == "count"
 

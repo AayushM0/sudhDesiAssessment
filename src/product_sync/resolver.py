@@ -202,21 +202,21 @@ def resolve(
                 status = "AMBIGUOUS"
                 _append_reason(reasons, "DUPLICATE_PRODUCT")
         else:  # FUZZY
-            if best.get("gate") != "OK":
-                status = "AMBIGUOUS"
-                _append_reason(reasons, _clean_str(best.get("gate_reason")) or "SIZE_UNCONFIRMED")
-            elif best_score >= cfg.matching.auto_threshold and margin >= cfg.matching.margin:
-                status = "MATCHED"
-            elif best_score >= cfg.matching.review_threshold:
-                status = "AMBIGUOUS"
-                _append_reason(reasons, "LOW_MARGIN" if best_score >= cfg.matching.auto_threshold else "LOW_SCORE")
-            else:
+            if best_score < cfg.matching.review_threshold:
                 status = "UNMATCHED"
                 rej_info = best_rejected.get(fid)
                 if rej_info and rej_info[1] > best_score:
                     _append_reason(reasons, rej_info[2])
                 else:
                     _append_reason(reasons, "BELOW_REVIEW")
+            elif best.get("gate") != "OK":
+                status = "AMBIGUOUS"
+                _append_reason(reasons, _clean_str(best.get("gate_reason")) or "SIZE_UNCONFIRMED")
+            elif best_score >= cfg.matching.auto_threshold and margin >= cfg.matching.margin:
+                status = "MATCHED"
+            else:
+                status = "AMBIGUOUS"
+                _append_reason(reasons, "LOW_MARGIN" if best_score >= cfg.matching.auto_threshold else "LOW_SCORE")
 
             if runner_up is not None:
                 p1 = prod_by_id.get(int(best["product_row_id"]))
@@ -265,11 +265,11 @@ def resolve(
             "alt_3": alts[2],
         })
 
-    # Conflict / 1-to-1 pass over MATCHED or AMBIGUOUS-with-candidates
+    # Conflict / 1-to-1 pass over MATCHED rows only
     active_indices = [
         idx
         for idx, rec in enumerate(records)
-        if rec["status"] in {"MATCHED", "AMBIGUOUS"} and cands_for_row.get(rec["farmer_row_id"])
+        if rec["status"] == "MATCHED" and cands_for_row.get(rec["farmer_row_id"])
     ]
 
     if active_indices:

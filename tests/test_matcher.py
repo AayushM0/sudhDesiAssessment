@@ -257,3 +257,81 @@ def test_build_candidates_empty_farmer_returns_empty_dataframe():
         "rank",
         "rejected_reason",
     ]
+
+
+def test_build_candidates_tier0_id_matches_before_fingerprint_and_fuzzy():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 10, "name": "Totally Different Name", "variant": "1 kg", "size_qty": 1, "size_unit": "kg", "id": " SKU-42 "},
+            {"row_id": 11, "name": "Palak", "variant": "1 Bundle", "size_qty": 1, "size_unit": "Bundle", "id": ""},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Palak", "delivered": 5, "unit": "bundle", "pack_size": 1, "id": "sku-42"},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    cands = build_candidates(products, farmer, None, cfg)
+    assert len(cands) == 1
+    row = cands.iloc[0]
+    assert int(row["farmer_row_id"]) == 2
+    assert int(row["product_row_id"]) == 10
+    assert row["tier"] == "ID"
+    assert float(row["score"]) == 100.0
+    assert row["gate"] == "OK"
+    assert row["gate_reason"] is None
+
+
+def test_build_candidates_tier2_alias_and_gate_override(tmp_path: Path, caplog):
+    cfg = _cfg()
+    aliases_path = tmp_path / "aliases.csv"
+    aliases_path.write_text(
+        "farmer_name,product_name\n"
+        "Bhindi,Okra\n"
+        "Lauki,Bottle Gourd\n",
+        encoding="utf-8",
+    )
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 10, "name": "Okra - Natural", "variant": "500 g", "size_qty": 500, "size_unit": "gm"},
+            {"row_id": 11, "name": "Bottle Gourd", "variant": "1 kg", "size_qty": 1, "size_unit": "kg"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Bhindi", "delivered": 4, "unit": "kg", "pack_size": 0.5},
+            {"row_id": 3, "name": "Lauki", "delivered": 2, "unit": "kg", "pack_size": 0.5},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    with caplog.at_level("WARNING"):
+        cands = build_candidates(products, farmer, aliases_path, cfg)
+
+    r2 = cands[cands["farmer_row_id"] == 2]
+    assert len(r2) == 1
+    assert int(r2.iloc[0]["product_row_id"]) == 10
+    assert r2.iloc[0]["tier"] == "ALIAS"
+    assert float(r2.iloc[0]["score"]) == float(cfg.matching.alias_score_cap)
+    assert float(r2.iloc[0]["fuzz"]) == float(cfg.matching.alias_score_cap)
+    assert float(r2.iloc[0]["tfidf"]) == 1.0
+    assert r2.iloc[0]["gate"] == "OK"
+    assert pd.isna(r2.iloc[0]["gate_reason"])
+
+    r3 = cands[cands["farmer_row_id"] == 3]
+    assert len(r3) == 1
+    assert int(r3.iloc[0]["product_row_id"]) == 11
+    assert r3.iloc[0]["tier"] == "ALIAS"
+    assert r3.iloc[0]["gate"] == "OK"
+    assert r3.iloc[0]["gate_reason"] == "ALIAS_GATE_OVERRIDE"
+    assert any("ALIAS_GATE_OVERRIDE" in rec.message for rec in caplog.records)
+

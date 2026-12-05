@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import logging
 import math
 import pickle
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import openpyxl
 import pandas as pd
 
 from product_sync.attributes import add_attributes
@@ -451,6 +453,108 @@ def _cmd_run(args: argparse.Namespace, cfg: Config) -> int:
     return EXIT_OK
 
 
+def _parse_int_choice(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val) if not math.isnan(val) and val.is_integer() else None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        f = float(s)
+    except ValueError:
+        return None
+    return int(f) if f.is_integer() else None
+
+
+def _cmd_learn(args: argparse.Namespace) -> int:
+    report_path = Path(args.report)
+    if not report_path.is_file():
+        raise InputError(f"Report workbook not found: {report_path}")
+
+    if args.aliases:
+        aliases_path = Path(args.aliases)
+    else:
+        cfg_path = Path(args.config)
+        aliases_path = Path(load_config(cfg_path).paths.aliases) if cfg_path.is_file() else Path("aliases.csv")
+
+    wb = openpyxl.load_workbook(report_path, data_only=True)
+    try:
+        if "Ambiguous" not in wb.sheetnames:
+            raise InputError(f"Missing 'Ambiguous' sheet in {report_path}")
+        ws = wb["Ambiguous"]
+        headers = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
+        col_map = {str(h): idx for idx, h in enumerate(headers) if h is not None}
+        required = ("farmer_name", "Reviewer choice (product row)")
+        for req in required:
+            if req not in col_map:
+                raise InputError(f"Missing column {req!r} in Ambiguous sheet")
+
+        extracted: list[tuple[str, str]] = []
+        for r_idx in range(2, ws.max_row + 1):
+            row_vals = [ws.cell(row=r_idx, column=c).value for c in range(1, ws.max_column + 1)]
+            choice_raw = row_vals[col_map["Reviewer choice (product row)"]]
+            if choice_raw is None or not str(choice_raw).strip():
+                continue
+            farmer_name = _clean_text(row_vals[col_map["farmer_name"]])
+            if not farmer_name:
+                continue
+
+            chosen_pid = _parse_int_choice(choice_raw)
+            chosen_name = ""
+            if chosen_pid is not None:
+                for i in (1, 2, 3):
+                    r_col = col_map.get(f"alt{i}_row")
+                    n_col = col_map.get(f"alt{i}_name")
+                    if r_col is not None and n_col is not None:
+                        cand_pid = _parse_int_choice(row_vals[r_col])
+                        if cand_pid == chosen_pid:
+                            chosen_name = _clean_text(row_vals[n_col])
+                            break
+            else:
+                chosen_name = _clean_text(choice_raw)
+
+            if chosen_name:
+                extracted.append((farmer_name, chosen_name))
+            else:
+                logging.warning("Row %d: could not resolve product name for choice %r", r_idx, choice_raw)
+    finally:
+        wb.close()
+
+    seen: set[tuple[str, str]] = set()
+    existing_nonempty = aliases_path.is_file() and aliases_path.stat().st_size > 0
+    if existing_nonempty:
+        with aliases_path.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                fn = (row.get("farmer_name") or "").strip().casefold()
+                pn = (row.get("product_name") or "").strip().casefold()
+                if fn and pn:
+                    seen.add((fn, pn))
+
+    to_add: list[tuple[str, str]] = []
+    for fn, pn in extracted:
+        key = (fn.casefold(), pn.casefold())
+        if key not in seen:
+            seen.add(key)
+            to_add.append((fn, pn))
+
+    aliases_path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "a" if existing_nonempty else "w"
+    with aliases_path.open(mode, encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        if not existing_nonempty:
+            writer.writerow(["farmer_name", "product_name"])
+        for fn, pn in to_add:
+            writer.writerow([fn, pn])
+
+    print(f"Added {len(to_add)} alias(es) to {aliases_path}")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="product_sync", description="Product catalogue sync CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -470,6 +574,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--stage", choices=_STAGES, default=None, help="Run a single pipeline stage")
     p_run.add_argument("--verbose", action="store_true", help="Enable debug logging")
 
+    p_learn = sub.add_parser("learn", help="Ingest reviewer choices from report.xlsx into aliases.csv")
+    p_learn.add_argument("--report", required=True, help="Path to reviewed report.xlsx")
+    p_learn.add_argument("--aliases", default=None, help="Path to aliases.csv")
+    p_learn.add_argument("--config", default="config.yaml", help="Path to config.yaml")
+
     return parser
 
 
@@ -477,6 +586,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "learn":
+            return _cmd_learn(args)
         cfg = load_config(Path(args.config))
         if args.command == "check":
             return _cmd_check(args, cfg)

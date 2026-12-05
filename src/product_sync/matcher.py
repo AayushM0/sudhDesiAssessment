@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import logging
 import math
 from pathlib import Path
 from typing import Any, Literal
@@ -9,6 +11,7 @@ import pandas as pd
 from rapidfuzz import fuzz as rf_fuzz
 from sklearn.feature_extraction.text import TfidfVectorizer
 
+from product_sync.attributes import build_name_parts
 from product_sync.config import Config
 from product_sync.models import Size
 
@@ -217,14 +220,154 @@ def _iter_farmer_term_chunks(
     return chunks
 
 
+def _norm_id(val: Any) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    return str(val).strip().casefold()
+
+
+def _match_tier0_id(
+    products: pd.DataFrame,
+    farmer: pd.DataFrame,
+    prod_cat_by_id: dict[int, Any],
+    farm_cat_by_id: dict[int, Any],
+    cfg: Config,
+) -> list[dict[str, Any]]:
+    """Match farmer rows to product rows by exact normalized non-blank `id`."""
+    if "id" not in products.columns or "id" not in farmer.columns:
+        return []
+
+    prod_by_ext_id: dict[str, list[int]] = {}
+    for _, prow in products.iterrows():
+        key = _norm_id(prow.get("id"))
+        if key:
+            prod_by_ext_id.setdefault(key, []).append(int(prow["row_id"]))
+    if not prod_by_ext_id:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for _, frow in farmer.iterrows():
+        key = _norm_id(frow.get("id"))
+        if not key or key not in prod_by_ext_id:
+            continue
+        fid = int(frow["row_id"])
+        for rank_idx, pid in enumerate(prod_by_ext_id[key], start=1):
+            rows.append({
+                "farmer_row_id": fid,
+                "product_row_id": pid,
+                "tier": "ID",
+                "tfidf": 1.0,
+                "fuzz": 100.0,
+                "score": 100.0,
+                "gate": "OK",
+                "gate_reason": None,
+                "cat_flag": category_flag(farm_cat_by_id.get(fid), prod_cat_by_id.get(pid), cfg),
+                "rank": rank_idx,
+                "rejected_reason": None,
+            })
+    return rows
+
+
+def _load_alias_map(aliases_path: Path | None, cfg: Config) -> dict[str, list[str]]:
+    """Load farmer_fp -> list[product_fp] from aliases.csv, returning {} if missing/empty."""
+    if aliases_path is None:
+        return {}
+    path = Path(aliases_path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return {}
+
+    alias_map: dict[str, list[str]] = {}
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        if not reader.fieldnames or "farmer_name" not in reader.fieldnames or "product_name" not in reader.fieldnames:
+            return {}
+        for row in reader:
+            f_raw = (row.get("farmer_name") or "").strip()
+            p_raw = (row.get("product_name") or "").strip()
+            if not f_raw or not p_raw:
+                continue
+            f_parts = build_name_parts(f_raw, cfg)
+            p_parts = build_name_parts(p_raw, cfg)
+            for f_fp in f_parts.fingerprints:
+                if not f_fp:
+                    continue
+                targets = alias_map.setdefault(f_fp, [])
+                for p_fp in p_parts.fingerprints:
+                    if p_fp and p_fp not in targets:
+                        targets.append(p_fp)
+    return alias_map
+
+
+def _match_tier2_alias(
+    products: pd.DataFrame,
+    farmer: pd.DataFrame,
+    aliases_path: Path | None,
+    matched_farmer_ids: set[int],
+    prod_cat_by_id: dict[int, Any],
+    farm_cat_by_id: dict[int, Any],
+    prod_size_by_id: dict[int, Size],
+    farm_size_by_id: dict[int, Size],
+    cfg: Config,
+) -> list[dict[str, Any]]:
+    """Match remaining farmer rows via aliases.csv fingerprints."""
+    alias_map = _load_alias_map(aliases_path, cfg)
+    if not alias_map:
+        return []
+
+    prod_by_fp: dict[str, list[int]] = {}
+    for _, prow in products.iterrows():
+        pid = int(prow["row_id"])
+        for fp in prow.get("fingerprints") or []:
+            if fp:
+                pids = prod_by_fp.setdefault(str(fp), [])
+                if pid not in pids:
+                    pids.append(pid)
+
+    cap = float(cfg.matching.alias_score_cap)
+    rows: list[dict[str, Any]] = []
+    for _, frow in farmer.iterrows():
+        fid = int(frow["row_id"])
+        if fid in matched_farmer_ids or _is_blank_name_row(frow):
+            continue
+        matched_pids: list[int] = []
+        for f_fp in frow.get("fingerprints") or []:
+            for p_fp in alias_map.get(str(f_fp), []):
+                for pid in prod_by_fp.get(p_fp, []):
+                    if pid not in matched_pids:
+                        matched_pids.append(pid)
+        if not matched_pids:
+            continue
+
+        f_size = farm_size_by_id[fid]
+        for rank_idx, pid in enumerate(matched_pids, start=1):
+            g_status, _ = gate(f_size, prod_size_by_id[pid], cfg)
+            gate_reason: str | None = None
+            if g_status == "REJECTED":
+                logging.warning("ALIAS_GATE_OVERRIDE: farmer_row=%d product_row=%d", fid, pid)
+                gate_reason = "ALIAS_GATE_OVERRIDE"
+            rows.append({
+                "farmer_row_id": fid,
+                "product_row_id": pid,
+                "tier": "ALIAS",
+                "tfidf": 1.0,
+                "fuzz": cap,
+                "score": cap,
+                "gate": "OK",
+                "gate_reason": gate_reason,
+                "cat_flag": category_flag(farm_cat_by_id.get(fid), prod_cat_by_id.get(pid), cfg),
+                "rank": rank_idx,
+                "rejected_reason": None,
+            })
+    return rows
+
+
 def build_candidates(
     products: pd.DataFrame,
     farmer: pd.DataFrame,
     aliases_path: Path | None,
     cfg: Config,
 ) -> pd.DataFrame:
-    """Build Tier 1 (FINGERPRINT) and Tier 3 (FUZZY) candidate pairs with gate and category flags."""
-    del aliases_path  # Tier 2 ALIAS not part of Slice 04
+    """Build Tier 0 (ID), Tier 1 (FINGERPRINT), Tier 2 (ALIAS), and Tier 3 (FUZZY) candidates."""
     if farmer.empty or products.empty:
         empty = pd.DataFrame(columns=_CANDIDATE_COLUMNS)
         empty.attrs["best_rejected"] = {}
@@ -236,14 +379,30 @@ def build_candidates(
     farm_size_by_id = {int(r["row_id"]): row_to_size(r) for _, r in farmer.iterrows()}
 
     all_rows: list[dict[str, Any]] = []
-    tier1_df = match_tier1_fingerprint(products, farmer, cfg)
     matched_farmer_ids: set[int] = set()
+
+    # Tier 0: ID
+    for row_dict in _match_tier0_id(products, farmer, prod_cat_by_id, farm_cat_by_id, cfg):
+        matched_farmer_ids.add(int(row_dict["farmer_row_id"]))
+        all_rows.append(row_dict)
+
+    # Tier 1: FINGERPRINT on remaining rows
+    rem_farmer = farmer[~farmer["row_id"].isin(matched_farmer_ids)] if matched_farmer_ids else farmer
+    tier1_df = match_tier1_fingerprint(products, rem_farmer, cfg)
     for _, trow in tier1_df.iterrows():
         fid = int(trow["farmer_row_id"])
         pid = int(trow["product_row_id"])
         matched_farmer_ids.add(fid)
         row_dict = trow.to_dict()
         row_dict["cat_flag"] = category_flag(farm_cat_by_id.get(fid), prod_cat_by_id.get(pid), cfg)
+        all_rows.append(row_dict)
+
+    # Tier 2: ALIAS on remaining rows
+    for row_dict in _match_tier2_alias(
+        products, farmer, aliases_path, matched_farmer_ids,
+        prod_cat_by_id, farm_cat_by_id, prod_size_by_id, farm_size_by_id, cfg,
+    ):
+        matched_farmer_ids.add(int(row_dict["farmer_row_id"]))
         all_rows.append(row_dict)
 
     # Tier 3 FUZZY for remaining non-blank farmer rows
