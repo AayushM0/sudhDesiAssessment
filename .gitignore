@@ -3,6 +3,8 @@
 !README.md
 docs/
 .scratch/
+.superpowers/
+unused/
 
 # Pipeline working & output artifacts
 work/
