@@ -31,16 +31,11 @@ from product_sync.models import (
     ConfigError,
     InputError,
     VerificationError,
+    clean_str as _clean_text,
 )
 from product_sync.reporter import EMPTY_CHANGELOG_COLUMNS, write_report
 from product_sync.resolver import resolve
 from product_sync.updater import apply
-
-
-def _clean_text(val: Any) -> str:
-    if val is None or (isinstance(val, float) and math.isnan(val)):
-        return ""
-    return str(val).strip()
 
 
 def _format_size_str(qty: Any, unit: Any) -> str:
@@ -543,8 +538,14 @@ def _cmd_learn(args: argparse.Namespace) -> int:
             to_add.append((fn, pn))
 
     aliases_path.parent.mkdir(parents=True, exist_ok=True)
+    needs_leading_newline = False
+    if existing_nonempty and to_add:
+        raw_bytes = aliases_path.read_bytes()
+        needs_leading_newline = bool(raw_bytes) and not raw_bytes.endswith((b"\n", b"\r"))
     mode = "a" if existing_nonempty else "w"
     with aliases_path.open(mode, encoding="utf-8", newline="") as fh:
+        if needs_leading_newline:
+            fh.write("\n")
         writer = csv.writer(fh)
         if not existing_nonempty:
             writer.writerow(["farmer_name", "product_name"])

@@ -123,6 +123,16 @@ def test_golden_9_rows_packs_and_delivered_modes(tmp_path: Path):
     assert any("TRAILING_BLANK_ROWS" in str(msg) and "3" in str(msg) for _, _, msg in issues)
     rep_wb.close()
 
+    # Verify row 795 (unit="250gm") resolves to 250g with UNIT_CELL_HAS_NUMBER
+    from product_sync.attributes import resolve_size
+    from product_sync.config import load_config as _load_cfg
+
+    _cfg = _load_cfg(REPO_CONFIG)
+    _sz795 = resolve_size("Buffalo Milk Paneer -Traditional ", 250, "250gm", _cfg)
+    assert _sz795.base_qty == pytest.approx(250.0)
+    assert _sz795.base_unit == "g"
+    assert _sz795.flag == "UNIT_CELL_HAS_NUMBER"
+
     # Check updated_products.xlsx stock values in packs mode
     upd_wb = openpyxl.load_workbook(out_packs / "updated_products.xlsx", data_only=False)
     ws = upd_wb["Products"]

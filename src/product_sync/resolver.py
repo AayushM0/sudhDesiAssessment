@@ -8,6 +8,7 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from product_sync.config import Config
+from product_sync.models import clean_str, is_blank_name_row
 
 
 _RESOLVE_COLUMNS = [
@@ -26,12 +27,6 @@ _RESOLVE_COLUMNS = [
 _CERTAIN_TIERS = {"ID", "ALIAS", "FINGERPRINT"}
 
 
-def _clean_str(val: Any) -> str:
-    if val is None or (isinstance(val, float) and math.isnan(val)):
-        return ""
-    return str(val).strip()
-
-
 def _size_key_row(row: pd.Series) -> tuple[float | None, str | None]:
     qty = row.get("size_base_qty")
     unit = row.get("size_base_unit")
@@ -44,15 +39,6 @@ def _size_key_row(row: pd.Series) -> tuple[float | None, str | None]:
     return (None, None)
 
 
-def _is_blank_name_row(row: pd.Series) -> bool:
-    flags = row.get("name_flags") or []
-    if "NAME_EMPTY" in flags:
-        return True
-    core = _clean_str(row.get("core"))
-    variants = [v for v in (row.get("variants") or []) if _clean_str(v)]
-    return not core or not variants
-
-
 def format_alt(
     product_row_id: int,
     score: float,
@@ -61,8 +47,8 @@ def format_alt(
     """Format an alternative candidate string with optional item_code and variant_label."""
     if prod_row is None:
         return f"{product_row_id}:{score:.1f}"
-    item_code = _clean_str(prod_row.get("item_code"))
-    variant_label = _clean_str(prod_row.get("variant_label")) or _clean_str(prod_row.get("variant"))
+    item_code = clean_str(prod_row.get("item_code"))
+    variant_label = clean_str(prod_row.get("variant_label")) or clean_str(prod_row.get("variant"))
     if item_code or variant_label:
         return f"{product_row_id}:{score:.1f} [{item_code} | {variant_label}]"
     return f"{product_row_id}:{score:.1f}"
@@ -112,7 +98,7 @@ def resolve(
         for _, frow in farmer.iterrows():
             fid = int(frow["row_id"])
             fps = frow.get("fingerprints") or []
-            fp0 = _clean_str(fps[0]) if fps else ""
+            fp0 = clean_str(fps[0]) if fps else ""
             if fp0:
                 s_qty, s_unit = _size_key_row(frow)
                 fp_groups.setdefault((fp0, s_qty, s_unit), []).append(fid)
@@ -142,7 +128,7 @@ def resolve(
 
     for _, frow in farmer.iterrows():
         fid = int(frow["row_id"])
-        if _is_blank_name_row(frow):
+        if is_blank_name_row(frow):
             records.append({
                 "farmer_row_id": fid,
                 "product_row_id": None,
@@ -211,7 +197,7 @@ def resolve(
                     _append_reason(reasons, "BELOW_REVIEW")
             elif best.get("gate") != "OK":
                 status = "AMBIGUOUS"
-                _append_reason(reasons, _clean_str(best.get("gate_reason")) or "SIZE_UNCONFIRMED")
+                _append_reason(reasons, clean_str(best.get("gate_reason")) or "SIZE_UNCONFIRMED")
             elif best_score >= cfg.matching.auto_threshold and margin >= cfg.matching.margin:
                 status = "MATCHED"
             else:
@@ -230,7 +216,7 @@ def resolve(
                             status = "AMBIGUOUS"
 
         # Category cap for non-ID/ALIAS
-        cat_flag = _clean_str(best.get("cat_flag"))
+        cat_flag = clean_str(best.get("cat_flag"))
         if tier not in {"ID", "ALIAS"} and cat_flag:
             _append_reason(reasons, cat_flag)
             if status == "MATCHED":

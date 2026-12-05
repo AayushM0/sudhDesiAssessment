@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -88,3 +89,23 @@ class UpdateResult:
     change_log: list[dict[str, Any]] = field(default_factory=list)
     issues: list[Issue] = field(default_factory=list)
     already_applied_would_block: bool = False
+
+
+def clean_str(val: Any) -> str:
+    """Return a stripped string for cell values, treating None/NA/NaN as empty."""
+    if val is None or val is pd.NA:
+        return ""
+    if isinstance(val, float) and math.isnan(val):
+        return ""
+    return str(val).strip()
+
+
+def is_blank_name_row(row: pd.Series) -> bool:
+    """Return True if a row has an empty/excluded name after normalization."""
+    flags = row.get("name_flags")
+    if isinstance(flags, (list, tuple, set)) and "NAME_EMPTY" in flags:
+        return True
+    core = clean_str(row.get("core"))
+    raw_variants = row.get("variants")
+    variants = [v for v in (raw_variants if isinstance(raw_variants, (list, tuple)) else []) if clean_str(v)]
+    return not core or not variants

@@ -13,7 +13,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 from product_sync.attributes import build_name_parts
 from product_sync.config import Config
-from product_sync.models import Size
+from product_sync.models import Size, clean_str, is_blank_name_row
 
 
 _TIER1_COLUMNS = [
@@ -169,16 +169,10 @@ _CANDIDATE_COLUMNS = [
 ]
 
 
-def _clean_cat(val: Any) -> str:
-    if val is None or (isinstance(val, float) and math.isnan(val)):
-        return ""
-    return str(val).strip()
-
-
 def category_flag(farmer_cat: Any, product_cat: Any, cfg: Config) -> str | None:
     """Return CATEGORY_REVIEW_ONLY, CATEGORY_MISMATCH, or None for a category pair."""
-    p_cat = _clean_cat(product_cat)
-    f_cat = _clean_cat(farmer_cat)
+    p_cat = clean_str(product_cat)
+    f_cat = clean_str(farmer_cat)
     review_only = {c.strip() for c in cfg.category.review_only_categories}
     if p_cat and p_cat in review_only:
         return "CATEGORY_REVIEW_ONLY"
@@ -186,15 +180,6 @@ def category_flag(farmer_cat: Any, product_cat: Any, cfg: Config) -> str | None:
         if p_cat not in cfg.category.category_map[f_cat]:
             return "CATEGORY_MISMATCH"
     return None
-
-
-def _is_blank_name_row(row: pd.Series) -> bool:
-    flags = row.get("name_flags") or []
-    if "NAME_EMPTY" in flags:
-        return True
-    core = str(row.get("core") or "").strip()
-    variants = [v for v in (row.get("variants") or []) if str(v).strip()]
-    return not core or not variants
 
 
 def _fuzzy_score(fuzz_val: float, tfidf_val: float, cfg: Config) -> float:
@@ -221,9 +206,9 @@ def _iter_farmer_term_chunks(
 
 
 def _norm_id(val: Any) -> str:
-    if val is None or (isinstance(val, float) and math.isnan(val)):
-        return ""
-    return str(val).strip().casefold()
+    if isinstance(val, float) and not math.isnan(val) and val.is_integer():
+        return str(int(val))
+    return clean_str(val).casefold()
 
 
 def _match_tier0_id(
@@ -327,7 +312,7 @@ def _match_tier2_alias(
     rows: list[dict[str, Any]] = []
     for _, frow in farmer.iterrows():
         fid = int(frow["row_id"])
-        if fid in matched_farmer_ids or _is_blank_name_row(frow):
+        if fid in matched_farmer_ids or is_blank_name_row(frow):
             continue
         matched_pids: list[int] = []
         for f_fp in frow.get("fingerprints") or []:
@@ -417,7 +402,7 @@ def build_candidates(
     f_terms: list[tuple[int, str]] = []
     for _, frow in farmer.iterrows():
         fid = int(frow["row_id"])
-        if fid in matched_farmer_ids or _is_blank_name_row(frow):
+        if fid in matched_farmer_ids or is_blank_name_row(frow):
             continue
         for v in frow.get("variants") or []:
             vs = str(v).strip()
