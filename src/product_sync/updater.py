@@ -175,7 +175,11 @@ def apply(
 
             # Stock
             packs: float | None = None
-            if delivered_raw is not None and pack_size_val is not None and float(pack_size_val) > 0:
+            if "packs" in f_row.index:
+                packs_val = f_row.get("packs")
+                if packs_val is not None and not pd.isna(packs_val):
+                    packs = float(packs_val)
+            elif delivered_raw is not None and pack_size_val is not None and float(pack_size_val) > 0:
                 packs = float(delivered_raw) / float(pack_size_val)
 
             inc: float | None = None

@@ -73,8 +73,8 @@ def make_products_workbook(
     rows.append(headers)
 
     data_rows = [
-        ["Palak", "Palak 250g", 30, 35, 100, 250, "g", "IC001", "007", "Vegetables", "=1+1"],
-        ["Raw Banana", "Raw Banana 500g", 40, 50, 10, 500, "g", "IC002", "008", "Vegetables", "=C2+1"],
+        ["Palak", "Palak 1g", 30, 35, 100, 1, "g", "IC001", "007", "Vegetables", "=1+1"],
+        ["Raw Banana", "Raw Banana 1g", 40, 50, 10, 1, "g", "IC002", "008", "Vegetables", "=C2+1"],
         ["Tomato", "Tomato 1kg", 50, 60, 20, 1, "kg", "IC003", "009", "Vegetables", "=10*2"],
         ["Dup Item", "Dup A", 10, 12, 5, 1, "pcs", "IC004", "010", "Other", "ok"],
         ["Dup Item", "Dup B", 12, 15, 6, 1, "pcs", "IC005", "011", "Other", "ok"],

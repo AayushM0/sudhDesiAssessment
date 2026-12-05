@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import re
 import sys
 import tempfile
@@ -11,9 +12,11 @@ from typing import Any
 
 import pandas as pd
 
+from product_sync.attributes import add_attributes
 from product_sync.cleaner import clean
 from product_sync.config import Config, load_config
 from product_sync.loader import load_sheet, prepare_workbook
+from product_sync.matcher import gate
 from product_sync.models import (
     EXIT_ALREADY_APPLIED,
     EXIT_CONFIG,
@@ -24,6 +27,7 @@ from product_sync.models import (
     AlreadyAppliedError,
     ConfigError,
     InputError,
+    Size,
     VerificationError,
 )
 from product_sync.reporter import write_report
@@ -36,21 +40,60 @@ def _norm_key_text(val: Any) -> str:
     return re.sub(r"\s+", " ", str(val).strip().lower())
 
 
+def _format_size_str(qty: Any, unit: Any) -> str:
+    q_str = (
+        ""
+        if qty is None or (isinstance(qty, float) and math.isnan(qty))
+        else (f"{qty:g}" if isinstance(qty, float) else str(qty).strip())
+    )
+    u_str = (
+        ""
+        if unit is None or (isinstance(unit, float) and math.isnan(unit))
+        else str(unit).strip()
+    )
+    return f"{q_str} {u_str}".strip()
+
+
+def _row_size(row: pd.Series) -> Size:
+    b_qty = row.get("size_base_qty")
+    if b_qty is not None and isinstance(b_qty, float) and math.isnan(b_qty):
+        b_qty = None
+    b_unit = row.get("size_base_unit")
+    if isinstance(b_unit, float) and math.isnan(b_unit):
+        b_unit = None
+    kind = row.get("size_kind")
+    if isinstance(kind, float) and math.isnan(kind):
+        kind = None
+    source = row.get("size_source") or "none"
+    flag = row.get("size_flag")
+    if isinstance(flag, float) and math.isnan(flag):
+        flag = None
+    return Size(
+        base_qty=float(b_qty) if b_qty is not None else None,
+        base_unit=str(b_unit) if b_unit is not None else None,
+        kind=str(kind) if kind is not None else None,
+        source=source,
+        flag=str(flag) if flag is not None else None,
+    )
+
+
 def _exact_match_decisions(
     farmer_df: pd.DataFrame,
     products_df: pd.DataFrame,
+    cfg: Config,
 ) -> list[dict[str, Any]]:
-    """Slice 01 exact-match resolver on (normalized name, normalized unit)."""
-    prod_index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    """Exact-name resolver with Slice 02 size/unit-kind safety gate."""
+    prod_index: dict[str, list[dict[str, Any]]] = {}
     for _, prow in products_df.iterrows():
-        key = (_norm_key_text(prow.get("name")), _norm_key_text(prow.get("size_unit")))
+        key = _norm_key_text(prow.get("name"))
         prod_index.setdefault(key, []).append({
             "product_row": int(prow["row_id"]),
             "product_name": str(prow.get("name_raw") or prow.get("name") or ""),
             "variant_label": str(prow.get("variant") or ""),
             "item_code": str(prow.get("item_code") or ""),
             "product_id": str(prow.get("product_id") or ""),
-            "size": f"{prow.get('size_qty') or ''} {prow.get('size_unit') or ''}".strip(),
+            "size": _format_size_str(prow.get("size_qty"), prow.get("size_unit")),
+            "size_obj": _row_size(prow),
             "score": 100.0,
         })
 
@@ -58,44 +101,97 @@ def _exact_match_decisions(
     for _, frow in farmer_df.iterrows():
         f_row_id = int(frow["row_id"])
         f_name = str(frow.get("name_raw") or frow.get("name") or "")
-        f_unit = _norm_key_text(frow.get("unit"))
-        key = (_norm_key_text(frow.get("name")), f_unit)
+        f_size_str = _format_size_str(frow.get("pack_size"), frow.get("unit"))
+        f_size = _row_size(frow)
+        key = _norm_key_text(frow.get("name"))
         cands = prod_index.get(key, [])
 
-        if len(cands) == 1:
-            c = cands[0]
-            decisions.append({
-                "status": "MATCHED",
-                "farmer_row": f_row_id,
-                "farmer_name": f_name,
-                "product_row": c["product_row"],
-                "product_name": c["product_name"],
-                "variant_label": c["variant_label"],
-                "item_code": c["item_code"],
-                "product_id": c["product_id"],
-                "size": c["size"],
-                "tier": "EXACT",
-                "score": 100.0,
-                "reason_codes": [],
-            })
-        elif len(cands) > 1:
-            decisions.append({
-                "status": "AMBIGUOUS",
-                "farmer_row": f_row_id,
-                "farmer_name": f_name,
-                "size": f_unit,
-                "reason_codes": ["DUPLICATE_PRODUCT"],
-                "alts": cands[:3],
-            })
-        else:
+        if not cands:
             decisions.append({
                 "status": "UNMATCHED",
                 "farmer_row": f_row_id,
                 "farmer_name": f_name,
-                "size": f_unit,
+                "size": f_size_str,
                 "reason_codes": ["NO_EXACT_MATCH"],
                 "best_candidate_name": "",
                 "best_candidate_score": "",
+            })
+            continue
+
+        ok_cands: list[dict[str, Any]] = []
+        partial_cands: list[tuple[dict[str, Any], str]] = []
+        rejected_cands: list[tuple[dict[str, Any], str]] = []
+        for c in cands:
+            g_status, g_reason = gate(f_size, c["size_obj"], cfg)
+            if g_status == "OK":
+                ok_cands.append(c)
+            elif g_status == "PARTIAL":
+                partial_cands.append((c, g_reason or "SIZE_UNCONFIRMED"))
+            else:
+                rejected_cands.append((c, g_reason or "SIZE_MISMATCH"))
+
+        if len(ok_cands) == 1:
+            c = ok_cands[0]
+            packs_val = frow.get("packs")
+            if isinstance(packs_val, float) and math.isnan(packs_val):
+                packs_val = None
+            if (
+                cfg.stock.stock_mode == "packs"
+                and packs_val is not None
+                and not bool(frow.get("packs_integral"))
+            ):
+                decisions.append({
+                    "status": "AMBIGUOUS",
+                    "farmer_row": f_row_id,
+                    "farmer_name": f_name,
+                    "size": f_size_str,
+                    "reason_codes": ["PACK_COUNT_FRACTIONAL"],
+                    "alts": ok_cands[:3],
+                })
+            else:
+                decisions.append({
+                    "status": "MATCHED",
+                    "farmer_row": f_row_id,
+                    "farmer_name": f_name,
+                    "product_row": c["product_row"],
+                    "product_name": c["product_name"],
+                    "variant_label": c["variant_label"],
+                    "item_code": c["item_code"],
+                    "product_id": c["product_id"],
+                    "size": c["size"],
+                    "tier": "EXACT",
+                    "score": 100.0,
+                    "reason_codes": [],
+                })
+        elif len(ok_cands) > 1:
+            decisions.append({
+                "status": "AMBIGUOUS",
+                "farmer_row": f_row_id,
+                "farmer_name": f_name,
+                "size": f_size_str,
+                "reason_codes": ["DUPLICATE_PRODUCT"],
+                "alts": ok_cands[:3],
+            })
+        elif partial_cands:
+            reasons = list(dict.fromkeys(r for _, r in partial_cands))
+            decisions.append({
+                "status": "AMBIGUOUS",
+                "farmer_row": f_row_id,
+                "farmer_name": f_name,
+                "size": f_size_str,
+                "reason_codes": reasons,
+                "alts": [c for c, _ in partial_cands[:3]],
+            })
+        else:
+            best_c, best_reason = rejected_cands[0]
+            decisions.append({
+                "status": "UNMATCHED",
+                "farmer_row": f_row_id,
+                "farmer_name": f_name,
+                "size": f_size_str,
+                "reason_codes": [best_reason],
+                "best_candidate_name": best_c["product_name"],
+                "best_candidate_score": best_c["score"],
             })
     return decisions
 
@@ -139,7 +235,10 @@ def _cmd_run(args: argparse.Namespace, cfg: Config) -> int:
         p_df, p_issues = clean(p_loaded, "products", cfg)
         f_df, f_issues = clean(f_loaded, "farmer", cfg)
 
-        decisions = _exact_match_decisions(f_df, p_df)
+        p_df = add_attributes(p_df, "products", cfg)
+        f_df = add_attributes(f_df, "farmer", cfg)
+
+        decisions = _exact_match_decisions(f_df, p_df, cfg)
 
         updated_path = out_dir / "updated_products.xlsx"
         result = apply(
