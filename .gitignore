@@ -7,9 +7,12 @@ docs/
 .superpowers/
 unused/
 
-# Pipeline working & output artifacts
+# Pipeline working & runtime artifacts (keep final output deliverables tracked)
 work/
-output/
+output/*
+!output/updated_products.xlsx
+!output/report.xlsx
+!output/change_log.csv
 
 # Python / testing / environments
 __pycache__/

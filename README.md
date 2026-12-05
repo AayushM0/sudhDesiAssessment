@@ -63,7 +63,7 @@ flowchart LR
 - **[Product Details XL.xls](file:///d:/Projects/internass/Product%20Details%20XL.xls):** `Products` sheet, **814** non-empty product rows (+ 3 trailing blank rows), 14 columns (`product_id`, `parent_product_name`, `child_product_name`, `item_code`, `price`, `mrp_price`, `stock`, `quantity`, `unit`, `type`, `Category`, `Sub-category`, `Brand`, `Status`).
 - **[Farmer Extract XL.xls](file:///d:/Projects/internass/Farmer%20Extract%20XL.xls):** `Product Orders` sheet, **9** delivery rows, 10 columns (`Product name`, `Product Category`, `Ordered Quantity`, `Delivered Qnty`, `Unit`, `Cost Price`, `Pack Size`, `Count of Pack`, `Sale Price`, `MRP`).
 
-### Outputs (written to `output/`, and committed in `submission/`)
+### Outputs (written to `output/`)
 - `updated_products.xlsx`: Updated catalogue with only the 3 matched SKUs modified (`11,452` cells verified).
 - `report.xlsx`: 5 sheets: `Summary`, `Updated`, `Ambiguous` (with `Reviewer choice (product row)` column for `learn`), `Unmatched` (with best candidate & size-rejected candidate), and `Data Issues`.
 - `change_log.csv`, `run_log.json` (idempotency ledger), and `run.log`.
@@ -140,7 +140,7 @@ pytest --cov=product_sync --cov-report=term-missing -v
 |---|---|
 | [src/product_sync/](file:///d:/Projects/internass/src/product_sync) | Core package (`cli`, `config`, `loader`, `cleaner`, `attributes`, `matcher`, `resolver`, `updater`, `reporter`, `models`) |
 | [tests/](file:///d:/Projects/internass/tests) | Unit, E2E, and real-file golden test suites + [tests/golden/expected_9_rows.csv](file:///d:/Projects/internass/tests/golden/expected_9_rows.csv) |
-| [submission/](file:///d:/Projects/internass/submission) | Generated deliverables (`updated_products.xlsx`, `report.xlsx`, `change_log.csv`) |
+| [output/](file:///d:/Projects/internass/output) | Generated deliverables (`updated_products.xlsx`, `report.xlsx`, `change_log.csv`) |
 | [config.yaml](file:///d:/Projects/internass/config.yaml) | All sheet names, column aliases, thresholds, unit multipliers, noise words, and `stock_mode` |
 | [aliases.csv](file:///d:/Projects/internass/aliases.csv) | Persistent reviewer-approved name mappings |
 | [requirements.txt](file:///d:/Projects/internass/requirements.txt) & [pyproject.toml](file:///d:/Projects/internass/pyproject.toml) | Dependencies and pytest configuration |
