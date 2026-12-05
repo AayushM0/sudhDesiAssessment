@@ -1,0 +1,105 @@
+files:
+  products_sheet: Products
+  farmer_sheet: "Product Orders"
+  header_search_rows: 15
+
+columns:                          # logical name -> accepted header texts
+  products:
+    name:        ["parent_product_name"]
+    variant:     ["child_product_name"]        # display only
+    sale_price:  ["price"]
+    mrp:         ["mrp_price"]
+    stock:       ["stock"]
+    size_qty:    ["quantity"]
+    size_unit:   ["unit"]
+    item_code:   ["item_code"]
+    product_id:  ["product_id"]
+    category:    ["Category"]
+    id:          []                            # shared id column, if any
+  farmer:
+    name:        ["Product name"]
+    category:    ["Product Category"]
+    delivered:   ["Delivered Qnty", "Delivered Quantity"]
+    unit:        ["Unit"]
+    pack_size:   ["Pack Size"]
+    sale_price:  ["Sale Price"]
+    mrp:         ["MRP"]
+    id:          []
+  required:
+    products: [name, sale_price, mrp, stock, size_qty, size_unit]
+    farmer:   [name, sale_price, mrp, delivered]
+header_fuzzy_min_score: 90         # only for columns with no exact header match
+
+stock:
+  stock_mode: packs                # packs | delivered   (decision D1)
+
+matching:
+  top_k: 5
+  auto_threshold: 88               # (calibrate)
+  review_threshold: 70             # (calibrate)
+  margin: 6                        # (calibrate)
+  blend: {fuzz: 0.7, tfidf: 0.3}
+  size_policy: cap_ambiguous       # cap_ambiguous | allow  (only one side has a size)
+  alias_score_cap: 95
+  tfidf: {analyzer: char_wb, ngram: [2, 3]}
+  max_variants: 4
+
+normalize:
+  stopwords: [the, of, and, a, an, with, for]
+  noise_words: [natural]           # whole " - segment" made only of these is dropped
+  drop_non_latin: true
+  split_on_slash: true
+
+units:                             # surface form -> [base_unit, multiplier]
+  g: [g, 1]
+  gm: [g, 1]
+  gms: [g, 1]
+  gram: [g, 1]
+  grams: [g, 1]
+  kg: [g, 1000]
+  kgs: [g, 1000]
+  kilo: [g, 1000]
+  kilogram: [g, 1000]
+  kilograms: [g, 1000]
+  mg: [g, 0.001]
+  ml: [ml, 1]
+  l: [ml, 1000]
+  lt: [ml, 1000]
+  ltr: [ml, 1000]
+  litre: [ml, 1000]
+  liter: [ml, 1000]
+  litres: [ml, 1000]
+  pc: [pcs, 1]
+  pcs: [pcs, 1]
+  piece: [pcs, 1]
+  pieces: [pcs, 1]
+  nos: [pcs, 1]
+  unit: [pcs, 1]
+  units: [pcs, 1]
+  dozen: [pcs, 12]
+  doz: [pcs, 12]
+  bundle: [bundle, 1]
+  bundles: [bundle, 1]
+  punnet: [punnet, 1]
+  punnets: [punnet, 1]
+base_kinds: {g: mass, ml: volume, pcs: count, bundle: count, punnet: count}
+soft_kind_pairs: [[count, mass]]   # cross-kind pairs allowed as review-only; others rejected
+
+category:
+  category_map: {}                 # e.g. {Vegetables: ["Veggies & Fruits"], Fruits: ["Veggies & Fruits"]}  (verify real values)
+  review_only_categories: ["Not Used"]
+
+cleaning:
+  null_tokens: ["", "na", "n/a", "nan", "null", "none", "-", "--", "nil"]
+  currency_symbols: ["₹", "rs.", "rs", "inr", "$"]
+  allow_negative_delivered: false
+  price_decimals: 2
+  qty_decimals: 3
+  block_on_price_inconsistency: false
+  price_jump_ratio: 3.0            # warn if new/old > ratio or < 1/ratio
+
+safety:
+  require_unique_farmer_rows: true
+  idempotency_ledger: output/run_log.json
+
+paths: {aliases: aliases.csv, work_dir: work, output_dir: output}
