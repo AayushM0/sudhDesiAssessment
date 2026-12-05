@@ -87,3 +87,4 @@ class UpdateResult:
     warnings: list[str] = field(default_factory=list)
     change_log: list[dict[str, Any]] = field(default_factory=list)
     issues: list[Issue] = field(default_factory=list)
+    already_applied_would_block: bool = False

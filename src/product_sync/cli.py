@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import pickle
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -177,6 +179,181 @@ def _cmd_check(args: argparse.Namespace, cfg: Config) -> int:
     return EXIT_OK
 
 
+_STAGES = ("load", "clean", "attributes", "match", "resolve", "update", "report")
+
+
+def _save_pickle(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fh:
+        pickle.dump(obj, fh)
+
+
+def _load_pickle(path: Path) -> Any:
+    with path.open("rb") as fh:
+        return pickle.load(fh)
+
+
+def _build_summary(
+    args: argparse.Namespace,
+    cfg: Config,
+    p_loaded: Any,
+    f_loaded: Any,
+    f_df: pd.DataFrame,
+    decisions: list[dict[str, Any]],
+    result: Any,
+) -> dict[str, Any]:
+    matched = sum(1 for d in decisions if d["status"] == "MATCHED")
+    ambiguous = sum(1 for d in decisions if d["status"] == "AMBIGUOUS")
+    unmatched = sum(1 for d in decisions if d["status"] == "UNMATCHED")
+    skipped = sum(
+        1 for d in decisions
+        if d["status"] == "UNMATCHED" and "NAME_BLANK" in (d.get("reason_codes") or [])
+    )
+    total = len(f_df)
+    pct_auto = round(100.0 * matched / total, 1) if total > 0 else 0.0
+    pres_warnings = [w for w in result.warnings if "PRESERVATION_WARNING" in w]
+
+    summary: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "products_file": Path(args.products).name,
+        "products_sha256": p_loaded.path_sha256,
+        "products_format": p_loaded.fmt,
+        "farmer_file": Path(args.farmer).name,
+        "farmer_sha256": f_loaded.path_sha256,
+        "farmer_format": f_loaded.fmt,
+        "auto_threshold": cfg.matching.auto_threshold,
+        "review_threshold": cfg.matching.review_threshold,
+        "margin": cfg.matching.margin,
+        "stock_mode": cfg.stock.stock_mode,
+        "farmer_rows": total,
+        "matched": matched,
+        "ambiguous": ambiguous,
+        "unmatched": unmatched,
+        "skipped": skipped,
+        "pct_auto_resolved": pct_auto,
+        "verified_cells": result.verified_cells,
+        "verification_result": "PASSED",
+        "dropped_parts": result.dropped_parts,
+        "already_applied_would_block": result.already_applied_would_block,
+        "dry_run": bool(args.dry_run),
+    }
+    if pres_warnings:
+        summary["PRESERVATION_WARNING"] = "; ".join(pres_warnings)
+    return summary
+
+
+def _cmd_run_staged(args: argparse.Namespace, cfg: Config, out_dir: Path) -> int:
+    """Execute a single pipeline stage, reading/writing artifacts in cfg.paths.work_dir."""
+    stage = args.stage
+    work_dir = Path(cfg.paths.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_load() -> tuple[Any, Any]:
+        p_pkl = work_dir / "load_products.pkl"
+        f_pkl = work_dir / "load_farmer.pkl"
+        if stage != "load" and p_pkl.is_file() and f_pkl.is_file():
+            return _load_pickle(p_pkl), _load_pickle(f_pkl)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            p_prep = prepare_workbook(Path(args.products), tmp_dir)
+            f_prep = prepare_workbook(Path(args.farmer), tmp_dir)
+            p_loaded = load_sheet(p_prep, cfg.files.products_sheet, cfg, "products")
+            f_loaded = load_sheet(f_prep, cfg.files.farmer_sheet, cfg, "farmer")
+            persisted_p = work_dir / f"products_working{p_loaded.working_path.suffix}"
+            shutil.copy2(p_loaded.working_path, persisted_p)
+            p_loaded.working_path = persisted_p
+        _save_pickle(p_pkl, p_loaded)
+        _save_pickle(f_pkl, f_loaded)
+        f_loaded.df.to_csv(work_dir / "load.csv", index=False)
+        return p_loaded, f_loaded
+
+    def _ensure_clean() -> tuple[Any, Any, pd.DataFrame, pd.DataFrame, list[Any]]:
+        p_loaded, f_loaded = _ensure_load()
+        cp_pkl = work_dir / "clean_products.pkl"
+        cf_pkl = work_dir / "clean_farmer.pkl"
+        ci_pkl = work_dir / "clean_issues.pkl"
+        if stage != "clean" and cp_pkl.is_file() and cf_pkl.is_file() and ci_pkl.is_file():
+            return p_loaded, f_loaded, _load_pickle(cp_pkl), _load_pickle(cf_pkl), _load_pickle(ci_pkl)
+        p_df, p_issues = clean(p_loaded, "products", cfg)
+        f_df, f_issues = clean(f_loaded, "farmer", cfg)
+        issues = [*p_issues, *f_issues]
+        _save_pickle(cp_pkl, p_df)
+        _save_pickle(cf_pkl, f_df)
+        _save_pickle(ci_pkl, issues)
+        f_df.to_csv(work_dir / "clean.csv", index=False)
+        return p_loaded, f_loaded, p_df, f_df, issues
+
+    def _ensure_attributes() -> tuple[Any, Any, pd.DataFrame, pd.DataFrame, list[Any]]:
+        p_loaded, f_loaded, p_df, f_df, issues = _ensure_clean()
+        ap_pkl = work_dir / "attributes_products.pkl"
+        af_pkl = work_dir / "attributes_farmer.pkl"
+        if stage != "attributes" and ap_pkl.is_file() and af_pkl.is_file():
+            return p_loaded, f_loaded, _load_pickle(ap_pkl), _load_pickle(af_pkl), issues
+        p_df = add_attributes(p_df, "products", cfg)
+        f_df = add_attributes(f_df, "farmer", cfg)
+        _save_pickle(ap_pkl, p_df)
+        _save_pickle(af_pkl, f_df)
+        f_df.to_csv(work_dir / "attributes.csv", index=False)
+        return p_loaded, f_loaded, p_df, f_df, issues
+
+    def _ensure_match() -> tuple[Any, Any, pd.DataFrame, pd.DataFrame, list[Any], pd.DataFrame]:
+        p_loaded, f_loaded, p_df, f_df, issues = _ensure_attributes()
+        m_pkl = work_dir / "match.pkl"
+        if stage != "match" and m_pkl.is_file():
+            return p_loaded, f_loaded, p_df, f_df, issues, _load_pickle(m_pkl)
+        candidates = build_candidates(p_df, f_df, Path(cfg.paths.aliases), cfg)
+        _save_pickle(m_pkl, candidates)
+        candidates.to_csv(work_dir / "match.csv", index=False)
+        return p_loaded, f_loaded, p_df, f_df, issues, candidates
+
+    def _ensure_resolve() -> tuple[Any, Any, pd.DataFrame, pd.DataFrame, list[Any], list[dict[str, Any]]]:
+        p_loaded, f_loaded, p_df, f_df, issues, _ = _ensure_match()
+        r_pkl = work_dir / "resolve.pkl"
+        if stage != "resolve" and r_pkl.is_file():
+            return p_loaded, f_loaded, p_df, f_df, issues, _load_pickle(r_pkl)
+        decisions = _build_decisions(f_df, p_df, cfg)
+        _save_pickle(r_pkl, decisions)
+        pd.DataFrame(decisions).to_csv(work_dir / "resolve.csv", index=False)
+        return p_loaded, f_loaded, p_df, f_df, issues, decisions
+
+    def _ensure_update() -> tuple[Any, Any, pd.DataFrame, pd.DataFrame, list[Any], list[dict[str, Any]], Any]:
+        p_loaded, f_loaded, p_df, f_df, issues, decisions = _ensure_resolve()
+        u_pkl = work_dir / "update.pkl"
+        if stage != "update" and u_pkl.is_file():
+            return p_loaded, f_loaded, p_df, f_df, issues, decisions, _load_pickle(u_pkl)
+        updated_path = out_dir / "updated_products.xlsx"
+        result = apply(
+            decisions, f_df, p_loaded, updated_path, cfg,
+            force=bool(args.force), dry_run=bool(args.dry_run),
+            farmer_sha256=f_loaded.path_sha256,
+        )
+        _save_pickle(u_pkl, result)
+        pd.DataFrame(result.change_log).to_csv(work_dir / "update.csv", index=False)
+        return p_loaded, f_loaded, p_df, f_df, issues, decisions, result
+
+    if stage == "load":
+        _ensure_load()
+    elif stage == "clean":
+        _ensure_clean()
+    elif stage == "attributes":
+        _ensure_attributes()
+    elif stage == "match":
+        _ensure_match()
+    elif stage == "resolve":
+        _ensure_resolve()
+    elif stage == "update":
+        _ensure_update()
+    elif stage == "report":
+        p_loaded, f_loaded, p_df, f_df, issues, decisions, result = _ensure_update()
+        all_issues = [*issues, *result.issues]
+        summary = _build_summary(args, cfg, p_loaded, f_loaded, f_df, decisions, result)
+        write_report(out_dir / "report.xlsx", decisions, result.change_log, all_issues, f_df, p_df, summary)
+        pd.DataFrame([summary]).to_csv(work_dir / "report.csv", index=False)
+
+    logging.info("Stage %r complete", stage)
+    return EXIT_OK
+
+
 def _cmd_run(args: argparse.Namespace, cfg: Config) -> int:
     out_dir = Path(args.out) if args.out else Path(cfg.paths.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -190,6 +367,9 @@ def _cmd_run(args: argparse.Namespace, cfg: Config) -> int:
         ],
         force=True,
     )
+
+    if getattr(args, "stage", None):
+        return _cmd_run_staged(args, cfg, out_dir)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -218,37 +398,20 @@ def _cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             farmer_sha256=f_loaded.path_sha256,
         )
 
-    all_issues = [*p_issues, *f_issues, *result.issues]
-    matched = sum(1 for d in decisions if d["status"] == "MATCHED")
-    ambiguous = sum(1 for d in decisions if d["status"] == "AMBIGUOUS")
-    unmatched = sum(1 for d in decisions if d["status"] == "UNMATCHED")
+    for w in result.warnings:
+        logging.warning("%s", w)
 
-    summary = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "products_file": Path(args.products).name,
-        "products_sha256": p_loaded.path_sha256,
-        "products_format": p_loaded.fmt,
-        "farmer_file": Path(args.farmer).name,
-        "farmer_sha256": f_loaded.path_sha256,
-        "farmer_format": f_loaded.fmt,
-        "stock_mode": cfg.stock.stock_mode,
-        "farmer_rows": len(f_df),
-        "matched": matched,
-        "ambiguous": ambiguous,
-        "unmatched": unmatched,
-        "verified_cells": result.verified_cells,
-        "dropped_parts": result.dropped_parts,
-        "dry_run": bool(args.dry_run),
-    }
+    all_issues = [*p_issues, *f_issues, *result.issues]
+    summary = _build_summary(args, cfg, p_loaded, f_loaded, f_df, decisions, result)
 
     report_path = out_dir / "report.xlsx"
     write_report(report_path, decisions, result.change_log, all_issues, f_df, p_df, summary)
 
     logging.info(
         "Sync complete: matched=%d ambiguous=%d unmatched=%d verified_cells=%d",
-        matched,
-        ambiguous,
-        unmatched,
+        summary["matched"],
+        summary["ambiguous"],
+        summary["unmatched"],
         result.verified_cells,
     )
     return EXIT_OK
@@ -270,6 +433,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--out", default=None, help="Output directory")
     p_run.add_argument("--dry-run", action="store_true", help="Do not write updated_products.xlsx")
     p_run.add_argument("--force", action="store_true", help="Bypass idempotency ledger check")
+    p_run.add_argument("--stage", choices=_STAGES, default=None, help="Run a single pipeline stage")
     p_run.add_argument("--verbose", action="store_true", help="Enable debug logging")
 
     return parser

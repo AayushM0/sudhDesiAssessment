@@ -137,7 +137,7 @@ def write_report(
             cl.get("packs"),
             cl.get("stock_increment"),
             cl.get("stock_after"),
-            dec.get("warnings", ""),
+            ", ".join(w for w in (dec.get("warnings", ""), cl.get("warnings", "")) if w),
         ])
     _style_sheet(ws_upd)
 
@@ -203,5 +203,10 @@ def write_report(
 
     # change_log.csv
     changelog_path = path.parent / "change_log.csv"
-    cl_df = pd.DataFrame(change_log)
+    if change_log:
+        cl_df = pd.DataFrame(change_log)
+    else:
+        cl_df = pd.DataFrame(
+            columns=["farmer_row_id", "product_row_id", "field", "old", "new", "applied", "reason"]
+        )
     cl_df.to_csv(changelog_path, index=False)

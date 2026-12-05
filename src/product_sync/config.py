@@ -242,7 +242,20 @@ def load_config(path: Path) -> Config:
         units[str(unit_key)] = (base_unit, mult)
 
     soft_pairs_raw = raw.get("soft_kind_pairs") or []
-    soft_kind_pairs = tuple((str(p[0]), str(p[1])) for p in soft_pairs_raw)
+    if not isinstance(soft_pairs_raw, (list, tuple)):
+        raise ConfigError("soft_kind_pairs must be a list of 2-element pairs")
+    known_kinds = set(base_kinds.values())
+    parsed_soft_pairs: list[tuple[str, str]] = []
+    for pair in soft_pairs_raw:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ConfigError(f"soft_kind_pairs entry must be a 2-element sequence, got {pair!r}")
+        k1, k2 = str(pair[0]), str(pair[1])
+        if k1 not in known_kinds or k2 not in known_kinds:
+            raise ConfigError(
+                f"soft_kind_pairs entry {pair!r} references unknown kind (known: {sorted(known_kinds)})"
+            )
+        parsed_soft_pairs.append((k1, k2))
+    soft_kind_pairs = tuple(parsed_soft_pairs)
 
     # category
     cat_raw = _require_section(raw, "category")

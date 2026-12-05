@@ -162,14 +162,19 @@ def resolve(
         if not cands:
             rej_info = best_rejected.get(fid)
             reason = rej_info[2] if rej_info else "NO_CANDIDATE"
+            reasons_no_cand = [reason]
+            status_no_cand = "UNMATCHED"
+            if fid in dup_farmer_ids:
+                _append_reason(reasons_no_cand, "DUPLICATE_FARMER_ROW")
+                status_no_cand = "AMBIGUOUS"
             records.append({
                 "farmer_row_id": fid,
                 "product_row_id": None,
-                "status": "UNMATCHED",
+                "status": status_no_cand,
                 "score": 0.0,
                 "margin": 0.0,
                 "tier": None,
-                "reason_codes": [reason],
+                "reason_codes": reasons_no_cand,
                 "alt_1": "",
                 "alt_2": "",
                 "alt_3": "",
@@ -225,8 +230,9 @@ def resolve(
                             status = "AMBIGUOUS"
 
         # Category cap for non-ID/ALIAS
-        if tier not in {"ID", "ALIAS"} and best.get("cat_flag"):
-            _append_reason(reasons, str(best["cat_flag"]))
+        cat_flag = _clean_str(best.get("cat_flag"))
+        if tier not in {"ID", "ALIAS"} and cat_flag:
+            _append_reason(reasons, cat_flag)
             if status == "MATCHED":
                 status = "AMBIGUOUS"
 
@@ -243,8 +249,7 @@ def resolve(
         # Duplicate farmer guard
         if fid in dup_farmer_ids:
             _append_reason(reasons, "DUPLICATE_FARMER_ROW")
-            if status == "MATCHED":
-                status = "AMBIGUOUS"
+            status = "AMBIGUOUS"
 
         alts = _format_alts(cands, prod_by_id)
         records.append({
@@ -300,10 +305,11 @@ def resolve(
 
         for r_i, rec_idx in enumerate(active_indices):
             fid = records[rec_idx]["farmer_row_id"]
+            match_bonus = 0.01 if records[rec_idx]["status"] == "MATCHED" else 0.0
             for c in cands_for_row[fid]:
                 col_j = pid_to_col[int(c["product_row_id"])]
                 tier_bonus = 1e-3 if str(c["tier"]) in _CERTAIN_TIERS else 0.0
-                C[r_i, col_j] = 100.0 - float(c["score"]) - tier_bonus
+                C[r_i, col_j] = 100.0 - float(c["score"]) - tier_bonus - match_bonus
 
         row_ind, col_ind = linear_sum_assignment(C)
         for r_i, c_j in zip(row_ind, col_ind):

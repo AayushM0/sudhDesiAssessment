@@ -50,6 +50,54 @@ def _is_formula(val: Any) -> bool:
     return isinstance(val, str) and val.startswith("=")
 
 
+def _is_numeric(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _apply_price_field(
+    ws: Any,
+    sheet_name: str,
+    p_row_id: int,
+    f_row_id: int,
+    col_idx: int,
+    field_name: str,
+    old_val: Any,
+    new_val: Any,
+    cfg: Config,
+    intended_writes: set[tuple[str, int, int]],
+    issues: list[Issue],
+    row_warnings: list[str],
+) -> tuple[Any, bool]:
+    """Update a single price cell (sale_price or mrp) with formula/negative/jump checks."""
+    if _is_formula(old_val):
+        issues.append(Issue("WARN", "products", p_row_id, field_name, old_val, "TARGET_IS_FORMULA", "skipped"))
+        return old_val, False
+    if new_val is None or (isinstance(new_val, float) and pd.isna(new_val)):
+        issues.append(Issue("INFO", "farmer", f_row_id, field_name, new_val, "PRICE_BLANK", "kept old value"))
+        return old_val, False
+
+    new_num = float(new_val)
+    if new_num < 0:
+        issues.append(Issue("WARN", "farmer", f_row_id, field_name, new_val, "NEGATIVE_PRICE", "skipped"))
+        return old_val, False
+
+    applied_val = round(new_num, cfg.cleaning.price_decimals)
+    ws.cell(row=p_row_id, column=col_idx, value=applied_val)
+    intended_writes.add((sheet_name, p_row_id, col_idx))
+
+    if _is_numeric(old_val) and float(old_val) > 0 and applied_val > 0:
+        old_num = float(old_val)
+        ratio = cfg.cleaning.price_jump_ratio
+        if applied_val / old_num > ratio or old_num / applied_val > ratio:
+            issues.append(
+                Issue("WARN", "products", p_row_id, field_name, applied_val, "PRICE_JUMP", f"{old_num} -> {applied_val}")
+            )
+            if "PRICE_JUMP" not in row_warnings:
+                row_warnings.append("PRICE_JUMP")
+
+    return applied_val, True
+
+
 def _zip_parts(path: Path) -> set[str]:
     with zipfile.ZipFile(path, "r") as zf:
         return set(zf.namelist())
@@ -107,6 +155,7 @@ def apply(
     out_path = Path(out_path)
     ledger = _ledger_path(out_path, cfg)
 
+    already_applied_would_block = False
     if farmer_sha256 and not force:
         entries = _load_ledger(ledger)
         if any(e.get("farmer_sha256") == farmer_sha256 for e in entries):
@@ -115,6 +164,7 @@ def apply(
                     f"Farmer file (sha256={farmer_sha256[:12]}...) was already applied. "
                     "Use --force to re-apply."
                 )
+            already_applied_would_block = True
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = out_path.parent / f".tmp_{out_path.name}"
@@ -155,23 +205,24 @@ def apply(
             delivered_raw = f_row.get("delivered")
             pack_size_val = f_row.get("pack_size")
 
-            # Sale price
-            applied_price = old_price
-            if _is_formula(old_price):
-                issues.append(Issue("WARN", "products", p_row_id, "sale_price", old_price, "TARGET_IS_FORMULA", "skipped"))
-            elif new_price_val is not None and float(new_price_val) >= 0:
-                applied_price = round(float(new_price_val), cfg.cleaning.price_decimals)
-                ws.cell(row=p_row_id, column=price_col, value=applied_price)
-                intended_writes.add((products_loaded.sheet_name, p_row_id, price_col))
+            row_warnings: list[str] = []
 
-            # MRP
-            applied_mrp = old_mrp
-            if _is_formula(old_mrp):
-                issues.append(Issue("WARN", "products", p_row_id, "mrp", old_mrp, "TARGET_IS_FORMULA", "skipped"))
-            elif new_mrp_val is not None and float(new_mrp_val) >= 0:
-                applied_mrp = round(float(new_mrp_val), cfg.cleaning.price_decimals)
-                ws.cell(row=p_row_id, column=mrp_col, value=applied_mrp)
-                intended_writes.add((products_loaded.sheet_name, p_row_id, mrp_col))
+            # Sale price & MRP
+            applied_price, price_updated = _apply_price_field(
+                ws, products_loaded.sheet_name, p_row_id, f_row_id, price_col,
+                "sale_price", old_price, new_price_val, cfg, intended_writes, issues, row_warnings,
+            )
+            applied_mrp, mrp_updated = _apply_price_field(
+                ws, products_loaded.sheet_name, p_row_id, f_row_id, mrp_col,
+                "mrp", old_mrp, new_mrp_val, cfg, intended_writes, issues, row_warnings,
+            )
+            if (price_updated or mrp_updated) and _is_numeric(applied_price) and _is_numeric(applied_mrp):
+                if float(applied_price) > float(applied_mrp):
+                    issues.append(
+                        Issue("WARN", "products", p_row_id, "sale_price", applied_price, "SALE_GT_MRP", f"{applied_price} > {applied_mrp}")
+                    )
+                    if "SALE_GT_MRP" not in row_warnings:
+                        row_warnings.append("SALE_GT_MRP")
 
             # Stock
             packs: float | None = None
@@ -234,6 +285,7 @@ def apply(
                 "stock_mode": cfg.stock.stock_mode,
                 "stock_increment": inc,
                 "stock_after": applied_stock,
+                "warnings": ", ".join(row_warnings),
             })
 
         wb.save(temp_path)
@@ -283,4 +335,5 @@ def apply(
         warnings=warnings,
         change_log=change_log,
         issues=issues,
+        already_applied_would_block=already_applied_would_block,
     )
