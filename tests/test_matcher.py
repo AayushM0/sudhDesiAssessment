@@ -3,9 +3,11 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from product_sync.attributes import add_attributes
 from product_sync.config import load_config
-from product_sync.matcher import gate
+from product_sync.matcher import gate, match_tier1_fingerprint
 from product_sync.models import Size
+import pandas as pd
 
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config.yaml"
@@ -70,3 +72,85 @@ def test_gate_one_sided_and_neither_size():
 
     # neither has size
     assert gate(s_none, s_none, cfg) == ("OK", None)
+
+
+def test_match_tier1_fingerprint_palak_and_raw_banana():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Palak / Spinach - Natural", "variant": "1 Bundle", "size_qty": 1, "size_unit": "Bundle"},
+            {"row_id": 3, "name": "Raw Banana (For Curry) - Natural", "variant": "1 Piece", "size_qty": 1, "size_unit": "Piece"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Palak", "delivered": 5, "unit": "bundle", "pack_size": 1},
+            {"row_id": 3, "name": "Raw Banana", "delivered": 10, "unit": "pcs", "pack_size": 1},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    cands = match_tier1_fingerprint(products, farmer, cfg)
+    assert len(cands) == 2
+
+    row2 = cands[cands["farmer_row_id"] == 2].iloc[0]
+    assert int(row2["product_row_id"]) == 2
+    assert row2["tier"] == "FINGERPRINT"
+    assert row2["score"] == 100.0
+    assert row2["tfidf"] == 1.0
+    assert row2["fuzz"] == 100.0
+    assert row2["gate"] == "OK"
+    assert row2["gate_reason"] is None
+    assert int(row2["rank"]) == 1
+
+    row3 = cands[cands["farmer_row_id"] == 3].iloc[0]
+    assert int(row3["product_row_id"]) == 3
+    assert row3["tier"] == "FINGERPRINT"
+    assert row3["score"] == 100.0
+
+
+def test_match_tier1_fingerprint_beetroot_does_not_match_kanji_drink():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Kanji Traditional Drink (Beetroot)", "variant": "250 ml", "size_qty": 250, "size_unit": "ml"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Beetroot Ooty", "delivered": 2, "unit": "kg", "pack_size": 0.5},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    cands = match_tier1_fingerprint(products, farmer, cfg)
+    assert cands.empty
+
+
+def test_match_tier1_fingerprint_returns_both_duplicate_skus():
+    cfg = _cfg()
+    products = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Palak / Spinach - Natural", "variant": "A", "size_qty": 1, "size_unit": "Bundle"},
+            {"row_id": 3, "name": "Palak - Natural", "variant": "B", "size_qty": 1, "size_unit": "Bundle"},
+        ]),
+        "products",
+        cfg,
+    )
+    farmer = add_attributes(
+        pd.DataFrame([
+            {"row_id": 2, "name": "Palak", "delivered": 4, "unit": "bundle", "pack_size": 1},
+        ]),
+        "farmer",
+        cfg,
+    )
+
+    cands = match_tier1_fingerprint(products, farmer, cfg)
+    assert len(cands) == 2
+    assert set(cands["product_row_id"].tolist()) == {2, 3}

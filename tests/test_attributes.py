@@ -7,6 +7,7 @@ import pandas as pd
 
 from product_sync.attributes import (
     add_attributes,
+    build_name_parts,
     extract_quantity,
     parse_unit_cell,
     resolve_size,
@@ -176,3 +177,72 @@ def test_add_attributes_farmer_pack_math_integral_and_fractional():
     assert math.isclose(out.iloc[1]["size_base_qty"], 400.0)
     assert math.isclose(out.iloc[1]["packs"], 2.5)
     assert bool(out.iloc[1]["packs_integral"]) is False
+
+
+def test_build_name_parts_slash_synonyms_and_noise_word():
+    cfg = _cfg()
+    parts = build_name_parts("Palak / Spinach - Natural", cfg)
+    assert parts.core == "palak"
+    assert parts.variants == ["palak", "spinach"]
+    assert parts.fingerprints == ["palak", "spinach"]
+    assert parts.qualifiers == ""
+    assert parts.flags == []
+
+
+def test_build_name_parts_brackets_qualifiers_and_hindi_dropped():
+    cfg = _cfg()
+    parts1 = build_name_parts("Raw Banana (For Curry) - Natural", cfg)
+    assert parts1.core == "raw banana"
+    assert parts1.variants == ["raw banana"]
+    assert parts1.qualifiers == "for curry"
+    assert parts1.flags == []
+
+    parts2 = build_name_parts("Desi Cow Fresh A2 Milk (देसी गाय दूध)", cfg)
+    assert parts2.core == "desi cow fresh a2 milk"
+    assert parts2.qualifiers == ""
+    assert parts2.flags == []
+
+
+def test_build_name_parts_slash_without_spaces_and_word_order_fingerprint():
+    cfg = _cfg()
+    parts = build_name_parts("Rose Apple/Panneer - Natural", cfg)
+    assert parts.variants == ["rose apple", "panneer"]
+
+    p1 = build_name_parts("Hybrid Tomato 1kg", cfg)
+    p2 = build_name_parts("1 Kg Tomato Hybrid", cfg)
+    assert p1.fingerprints[0] == "hybrid tomato"
+    assert p2.fingerprints[0] == "hybrid tomato"
+
+
+def test_build_name_parts_non_latin_only_and_empty_flags():
+    cfg = _cfg()
+    hindi = build_name_parts("देसी टमाटर", cfg)
+    assert len(hindi.variants) == 1
+    assert hindi.variants[0] != ""
+    assert "NON_LATIN_ONLY" in hindi.flags
+
+    empty = build_name_parts("   ", cfg)
+    assert empty.core == ""
+    assert empty.variants == []
+    assert empty.fingerprints == []
+    assert "NAME_EMPTY" in empty.flags
+
+
+def test_add_attributes_products_preserves_variant_label_without_normalizing():
+    cfg = _cfg()
+    df = pd.DataFrame([
+        {
+            "row_id": 2,
+            "name": "Palak / Spinach - Natural",
+            "variant": "आधा किलो",
+            "size_qty": 1,
+            "size_unit": "Bundle",
+        }
+    ])
+    out = add_attributes(df, "products", cfg)
+    assert out.iloc[0]["core"] == "palak"
+    assert out.iloc[0]["variants"] == ["palak", "spinach"]
+    assert out.iloc[0]["fingerprints"] == ["palak", "spinach"]
+    assert out.iloc[0]["qualifiers"] == ""
+    assert out.iloc[0]["name_flags"] == []
+    assert out.iloc[0]["variant_label"] == "आधा किलो"

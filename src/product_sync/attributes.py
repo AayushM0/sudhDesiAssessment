@@ -8,10 +8,12 @@ from typing import Any, Literal
 import pandas as pd
 
 from product_sync.config import Config
-from product_sync.models import Size
+from product_sync.models import NameParts, Size
 
 _BRACKET_RE = re.compile(r"\([^)]*\)|\[[^\]]*\]")
 _PACK_OF_RE = re.compile(r"\b(?:pack|pkt|set|box)\s+of\s+(\d+)\b", re.IGNORECASE)
+_ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
+_SPACED_DASH_RE = re.compile(r"\s+[-–—]\s*|\s*[-–—]\s+")
 
 
 def _is_blank(val: Any, null_tokens: tuple[str, ...]) -> bool:
@@ -223,6 +225,89 @@ def resolve_size(name_text: str, qty_cell: Any, unit_cell: Any, cfg: Config) -> 
     )
 
 
+def _strip_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return text
+    out = text
+    for start, end in sorted(spans, reverse=True):
+        out = f"{out[:start]} {out[end:]}"
+    return out
+
+
+def build_name_parts(raw_name: str, cfg: Config) -> NameParts:
+    """Normalize a product name into core, slash-variants, fingerprints, qualifiers, and flags."""
+    t = unicodedata.normalize("NFKC", str(raw_name or "")).casefold()
+
+    qualifiers: list[str] = []
+    for m in _BRACKET_RE.finditer(t):
+        inner = m.group(0)[1:-1]
+        if _ASCII_ALNUM_RE.search(inner):
+            cleaned_inner = re.sub(r"\s+", " ", inner).strip()
+            if cleaned_inner:
+                qualifiers.append(cleaned_inner)
+    t = _BRACKET_RE.sub(" ", t)
+
+    _, spans = extract_quantity(t, cfg)
+    t = _strip_spans(t, spans).replace(",", " ")
+
+    noise_words = {w.casefold() for w in cfg.normalize.noise_words}
+    stopwords = {w.casefold() for w in cfg.normalize.stopwords}
+
+    segments = _SPACED_DASH_RE.split(t)
+    kept_segments: list[str] = []
+    for seg in segments:
+        words = re.findall(r"[^\W_]+", seg)
+        if words and not all(w in noise_words for w in words):
+            kept_segments.append(seg)
+    t = " ".join(kept_segments)
+
+    if cfg.normalize.split_on_slash:
+        raw_parts = t.split("/")[: cfg.matching.max_variants]
+    else:
+        raw_parts = [t]
+
+    tokenized_parts: list[list[str]] = []
+    for part in raw_parts:
+        cleaned = re.sub(r"[^\w.]", " ", part)
+        cleaned = re.sub(r"(?<!\d)\.(?!\d)", " ", cleaned)
+        tokenized_parts.append([tok for tok in cleaned.split() if tok])
+
+    flags: list[str] = []
+    if cfg.normalize.drop_non_latin:
+        has_any_tokens = any(tokenized_parts)
+        latin_parts = [
+            [tok for tok in toks if _ASCII_ALNUM_RE.search(tok)]
+            for toks in tokenized_parts
+        ]
+        if any(latin_parts):
+            tokenized_parts = latin_parts
+        elif has_any_tokens:
+            flags.append("NON_LATIN_ONLY")
+
+    drop_words = stopwords | noise_words
+    variants: list[str] = []
+    seen_variants: set[str] = set()
+    for toks in tokenized_parts:
+        kept = [tok for tok in toks if tok not in drop_words]
+        variant = " ".join(kept)
+        if variant and variant not in seen_variants:
+            seen_variants.add(variant)
+            variants.append(variant)
+
+    core = variants[0] if variants else ""
+    fingerprints = [" ".join(sorted(set(v.split()))) for v in variants]
+    if not variants:
+        flags.append("NAME_EMPTY")
+
+    return NameParts(
+        core=core,
+        variants=variants,
+        fingerprints=fingerprints,
+        qualifiers="; ".join(qualifiers),
+        flags=flags,
+    )
+
+
 def add_attributes(
     df: pd.DataFrame,
     role: Literal["products", "farmer"],
@@ -243,9 +328,17 @@ def add_attributes(
     packs_list: list[float | None] = []
     packs_integrals: list[bool] = []
 
+    cores: list[str] = []
+    variants_col: list[list[str]] = []
+    fingerprints_col: list[list[str]] = []
+    qualifiers_col: list[str] = []
+    name_flags_col: list[list[str]] = []
+    variant_labels: list[str] = []
+
     for _, row in out.iterrows():
+        raw_name = str(row.get("name") or "")
         size = resolve_size(
-            str(row.get("name") or ""),
+            raw_name,
             row.get(qty_col),
             row.get(unit_col),
             cfg,
@@ -255,6 +348,20 @@ def add_attributes(
         kinds.append(size.kind)
         sources.append(size.source)
         flags.append(size.flag)
+
+        name_parts = build_name_parts(raw_name, cfg)
+        cores.append(name_parts.core)
+        variants_col.append(name_parts.variants)
+        fingerprints_col.append(name_parts.fingerprints)
+        qualifiers_col.append(name_parts.qualifiers)
+        name_flags_col.append(name_parts.flags)
+
+        if role == "products":
+            v_val = row.get("variant")
+            if v_val is None or (isinstance(v_val, float) and math.isnan(v_val)):
+                variant_labels.append("")
+            else:
+                variant_labels.append(str(v_val))
 
         if role == "farmer":
             delivered_val = _parse_positive_float(row.get("delivered"))
@@ -284,6 +391,14 @@ def add_attributes(
     out["size_kind"] = pd.Series(kinds, index=out.index, dtype=object)
     out["size_source"] = pd.Series(sources, index=out.index, dtype=object)
     out["size_flag"] = pd.Series(flags, index=out.index, dtype=object)
+    out["core"] = pd.Series(cores, index=out.index, dtype=object)
+    out["variants"] = pd.Series(variants_col, index=out.index, dtype=object)
+    out["fingerprints"] = pd.Series(fingerprints_col, index=out.index, dtype=object)
+    out["qualifiers"] = pd.Series(qualifiers_col, index=out.index, dtype=object)
+    out["name_flags"] = pd.Series(name_flags_col, index=out.index, dtype=object)
+
+    if role == "products":
+        out["variant_label"] = pd.Series(variant_labels, index=out.index, dtype=object)
 
     if role == "farmer":
         out["delivered_base"] = pd.Series(delivered_bases, index=out.index, dtype=object)
