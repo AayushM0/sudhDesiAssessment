@@ -1,0 +1,21 @@
+# Ignore all documentation except README.md
+*.md
+!README.md
+docs/
+.scratch/
+
+# Pipeline working & output artifacts
+work/
+output/
+
+# Python / testing / environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
