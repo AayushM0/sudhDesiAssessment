@@ -305,7 +305,7 @@ def resolve(
 
         for r_i, rec_idx in enumerate(active_indices):
             fid = records[rec_idx]["farmer_row_id"]
-            match_bonus = 0.01 if records[rec_idx]["status"] == "MATCHED" else 0.0
+            match_bonus = 200.0 if records[rec_idx]["status"] == "MATCHED" else 0.0
             for c in cands_for_row[fid]:
                 col_j = pid_to_col[int(c["product_row_id"])]
                 tier_bonus = 1e-3 if str(c["tier"]) in _CERTAIN_TIERS else 0.0

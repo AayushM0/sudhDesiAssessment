@@ -69,6 +69,37 @@ _ISSUES_HEADERS = [
     "action",
 ]
 
+EMPTY_CHANGELOG_COLUMNS = [
+    "farmer_row",
+    "product_row",
+    "item_code",
+    "product_id",
+    "farmer_name",
+    "product_name",
+    "variant_label",
+    "size",
+    "tier",
+    "score",
+    "old_sale_price",
+    "new_sale_price",
+    "old_mrp",
+    "new_mrp",
+    "stock_before",
+    "delivered_raw",
+    "packs",
+    "stock_increment",
+    "stock_after",
+    "warnings",
+]
+
+
+def _safe_excel_val(val: Any) -> Any:
+    if val is None or val is pd.NA:
+        return None
+    if not isinstance(val, (str, bytes, list, dict, tuple)) and pd.isna(val):
+        return None
+    return val
+
 
 def _style_sheet(ws: openpyxl.worksheet.worksheet.Worksheet) -> None:
     ws.freeze_panes = "A2"
@@ -192,7 +223,7 @@ def write_report(
             iss.file,
             iss.row_id,
             iss.column,
-            iss.raw_value,
+            _safe_excel_val(iss.raw_value),
             iss.issue,
             iss.action,
         ])
@@ -206,7 +237,5 @@ def write_report(
     if change_log:
         cl_df = pd.DataFrame(change_log)
     else:
-        cl_df = pd.DataFrame(
-            columns=["farmer_row_id", "product_row_id", "field", "old", "new", "applied", "reason"]
-        )
+        cl_df = pd.DataFrame(columns=EMPTY_CHANGELOG_COLUMNS)
     cl_df.to_csv(changelog_path, index=False)

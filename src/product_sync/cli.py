@@ -30,7 +30,7 @@ from product_sync.models import (
     InputError,
     VerificationError,
 )
-from product_sync.reporter import write_report
+from product_sync.reporter import EMPTY_CHANGELOG_COLUMNS, write_report
 from product_sync.resolver import resolve
 from product_sync.updater import apply
 
@@ -65,16 +65,13 @@ def _parse_alt_pid_score(alt_str: str) -> tuple[int, float] | None:
     return int(pid_s), float(score_s)
 
 
-def _build_decisions(
+def _format_decisions(
+    candidates: pd.DataFrame,
+    resolved: pd.DataFrame,
     farmer_df: pd.DataFrame,
     products_df: pd.DataFrame,
-    cfg: Config,
 ) -> list[dict[str, Any]]:
-    """Run matcher.build_candidates -> resolver.resolve and format decisions for updater/reporter."""
-    aliases_path = Path(cfg.paths.aliases)
-    candidates = build_candidates(products_df, farmer_df, aliases_path, cfg)
-    resolved = resolve(candidates, farmer_df, products_df, cfg)
-
+    """Format resolved matches into decision dicts for updater/reporter."""
     farmer_by_id = {int(r["row_id"]): r for _, r in farmer_df.iterrows()}
     prod_by_id = {int(r["row_id"]): r for _, r in products_df.iterrows()}
     best_rejected: dict[int, tuple[int, float, str]] = candidates.attrs.get("best_rejected", {})
@@ -162,6 +159,38 @@ def _build_decisions(
             })
 
     return decisions
+
+
+def _build_decisions(
+    farmer_df: pd.DataFrame,
+    products_df: pd.DataFrame,
+    cfg: Config,
+) -> list[dict[str, Any]]:
+    """Run matcher.build_candidates -> resolver.resolve and format decisions for updater/reporter."""
+    aliases_path = Path(cfg.paths.aliases)
+    candidates = build_candidates(products_df, farmer_df, aliases_path, cfg)
+    resolved = resolve(candidates, farmer_df, products_df, cfg)
+    return _format_decisions(candidates, resolved, farmer_df, products_df)
+
+
+_STAGE_PKLS: dict[str, tuple[str, ...]] = {
+    "load": ("load_products.pkl", "load_farmer.pkl"),
+    "clean": ("clean_products.pkl", "clean_farmer.pkl", "clean_issues.pkl"),
+    "attributes": ("attributes_products.pkl", "attributes_farmer.pkl"),
+    "match": ("match.pkl",),
+    "resolve": ("resolve.pkl",),
+    "update": ("update.pkl",),
+    "report": (),
+}
+
+
+def _invalidate_downstream_stages(work_dir: Path, stage: str) -> None:
+    idx = _STAGES.index(stage)
+    for downstream in _STAGES[idx + 1:]:
+        for pkl_name in _STAGE_PKLS[downstream]:
+            p = work_dir / pkl_name
+            if p.is_file():
+                p.unlink()
 
 
 def _cmd_check(args: argparse.Namespace, cfg: Config) -> int:
@@ -307,11 +336,12 @@ def _cmd_run_staged(args: argparse.Namespace, cfg: Config, out_dir: Path) -> int
         return p_loaded, f_loaded, p_df, f_df, issues, candidates
 
     def _ensure_resolve() -> tuple[Any, Any, pd.DataFrame, pd.DataFrame, list[Any], list[dict[str, Any]]]:
-        p_loaded, f_loaded, p_df, f_df, issues, _ = _ensure_match()
+        p_loaded, f_loaded, p_df, f_df, issues, candidates = _ensure_match()
         r_pkl = work_dir / "resolve.pkl"
         if stage != "resolve" and r_pkl.is_file():
             return p_loaded, f_loaded, p_df, f_df, issues, _load_pickle(r_pkl)
-        decisions = _build_decisions(f_df, p_df, cfg)
+        resolved = resolve(candidates, f_df, p_df, cfg)
+        decisions = _format_decisions(candidates, resolved, f_df, p_df)
         _save_pickle(r_pkl, decisions)
         pd.DataFrame(decisions).to_csv(work_dir / "resolve.csv", index=False)
         return p_loaded, f_loaded, p_df, f_df, issues, decisions
@@ -327,8 +357,11 @@ def _cmd_run_staged(args: argparse.Namespace, cfg: Config, out_dir: Path) -> int
             force=bool(args.force), dry_run=bool(args.dry_run),
             farmer_sha256=f_loaded.path_sha256,
         )
+        for w in result.warnings:
+            logging.warning("%s", w)
         _save_pickle(u_pkl, result)
-        pd.DataFrame(result.change_log).to_csv(work_dir / "update.csv", index=False)
+        cl_df = pd.DataFrame(result.change_log) if result.change_log else pd.DataFrame(columns=EMPTY_CHANGELOG_COLUMNS)
+        cl_df.to_csv(work_dir / "update.csv", index=False)
         return p_loaded, f_loaded, p_df, f_df, issues, decisions, result
 
     if stage == "load":
@@ -350,6 +383,7 @@ def _cmd_run_staged(args: argparse.Namespace, cfg: Config, out_dir: Path) -> int
         write_report(out_dir / "report.xlsx", decisions, result.change_log, all_issues, f_df, p_df, summary)
         pd.DataFrame([summary]).to_csv(work_dir / "report.csv", index=False)
 
+    _invalidate_downstream_stages(work_dir, stage)
     logging.info("Stage %r complete", stage)
     return EXIT_OK
 
